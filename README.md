@@ -4,6 +4,10 @@ a clean C23 userland driver for Minolta DiMAGE film scanners. created with a _lo
 
 minscan supports Linux and Windows. Apple ditched Firewire support in macOS so there's no support builtin for now. for Windows you will need a driver, see misc/minolta.inf, that should be sufficient.
 
+## device support
+
+only the DiMAGE Scan Multi PRO (AF-5000) for now. the framework for adding support for other scanners is present, but none have been built yet.
+
 ## notes
 
 ice is LLM-ported from nkscan (give me a break, I suck at math), currently singlethreaded, and slow as balls (think ~30 secs for a 6x9 frame). I wrote the frame layout with SIMD in mind as well so let's see how much speed I can push out of this thing. for now, negpy's IR routines are _way_ better than what I cooked up so if you care about quality give that a shot.
