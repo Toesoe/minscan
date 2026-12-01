@@ -137,6 +137,18 @@ static int mockExec(const struct Transport *pTransport, const uint8_t *pCdb, siz
             pState->descriptorCount++;
             return MS_OK;
         }
+        case 0x12: // INQUIRY: identify as a DiMAGE Scan Multi Pro
+        {
+            if ((pBuf == nullptr) || (bufLen < 36))
+            {
+                return MS_ERR_RANGE;
+            }
+            memset(pBuf, 0, 36);
+            pBuf[0] = 6; // PDT scanner
+            memcpy(&pBuf[8], "MINOLTA ", 8);
+            memcpy(&pBuf[16], "SCAN MULTI PRO  ", 16);
+            return MS_OK;
+        }
         case PROTO_OP_READ10:
         {
             if (pCdb[2] == (uint8_t)PROTO_SEL_SAT_35)

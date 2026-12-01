@@ -19,18 +19,18 @@
 
 struct MsSession
 {
-    struct Transport transport;
-    struct Session   session;
-    struct Frame     frame;
-    MsLoadedCarrier  carrier;
-    char             device[MS_API_DEVICE_MAX];
-    bool             transportOpen;
-    bool             configured;
+    struct Transport           transport;
+    const struct ScannerModel *pModel;
+    struct Session             session;
+    struct Frame               frame;
+    MsLoadedCarrier            carrier;
+    char                       device[MS_API_DEVICE_MAX];
+    bool                       transportOpen;
+    bool                       configured;
 };
 
-// Calibration lives in the scanner, not in the transport. NegPy opens one
-// transport per frame, so a per-session flag would re-run the 30 s ladder on
-// every scan (and again after an eject/reinsert). Remember the last successful
+// calibration lives in the scanner, not in the transport. NegPy opens one transport per frame, so a per-session flag
+// would re-run the 30 s ladder on every scan (and again after an eject/reinsert). Rrmember the last successful
 // calibration per device instead; drop it when the carrier type changes.
 #define MS_API_CAL_MAX 4
 
@@ -54,13 +54,14 @@ static struct MsCalibration *calibrationSlot(const char *device)
         {
             return &apiCalibrations[i];
         }
+
         if (!apiCalibrations[i].used && (pFree == nullptr))
         {
             pFree = &apiCalibrations[i];
         }
     }
-    if (pFree != nullptr) return pFree;
-    return &apiCalibrations[0];
+
+    return pFree != nullptr ? pFree : &apiCalibrations[0];
 }
 
 static void calibrationObserve(const char *device, enum Carrier carrier)
@@ -72,6 +73,7 @@ static void calibrationObserve(const char *device, enum Carrier carrier)
         // 120 <-> 35 is a different optical path; a cached ladder result is stale
         pEntry->valid = false;
     }
+
     snprintf(pEntry->device, sizeof pEntry->device, "%s", device);
     pEntry->carrier = carrier;
     pEntry->used    = true;
@@ -91,7 +93,10 @@ static void calibrationForget(const char *device)
 {
     struct MsCalibration *pEntry = calibrationSlot(device);
 
-    if (pEntry->used) pEntry->valid = false;
+    if (pEntry->used)
+    {
+        pEntry->valid = false;
+    }
 }
 
 static bool calibrationRestore(struct Session *pSession, const char *device)
@@ -105,8 +110,10 @@ static bool calibrationRestore(struct Session *pSession, const char *device)
     pSession->isCalibrated    = true;
     pSession->calibratedMedia = pEntry->carrier;
     pSession->carrierSwitched = false;
+
     minscanLog(MS_LOG_DEBUG, "calibrate: reusing cached %s result for %s",
                pEntry->carrier == SCAN_CARRIER_35MM ? "35mm" : "120", device);
+
     return true;
 }
 
@@ -125,23 +132,38 @@ static void setError(char *err, size_t errlen, const char *fmt, ...)
 
 static int carrierToInternal(const MsLoadedCarrier *pIn, struct LoadedCarrier *pOut)
 {
-    if ((pIn == nullptr) || (pOut == nullptr)) return MS_ERR_RANGE;
-    if ((pIn->type != MS_API_MEDIA_35MM) && (pIn->type != MS_API_MEDIA_120)) return MS_ERR_RANGE;
-    if ((pIn->film < MS_API_FILM_COLOR_NEG) || (pIn->film > MS_API_FILM_MONO)) return MS_ERR_RANGE;
+    if ((pIn == nullptr) || (pOut == nullptr))
+    {
+        return MS_ERR_RANGE;
+    }
+    if ((pIn->type != MS_API_MEDIA_35MM) && (pIn->type != MS_API_MEDIA_120))
+    {
+        return MS_ERR_RANGE;
+    }
+    if ((pIn->film < MS_API_FILM_COLOR_NEG) || (pIn->film > MS_API_FILM_MONO))
+    {
+        return MS_ERR_RANGE;
+    }
 
     memset(pOut, 0, sizeof *pOut);
+
     pOut->type       = (pIn->type == MS_API_MEDIA_35MM) ? SCAN_CARRIER_35MM : SCAN_CARRIER_120;
     pOut->film       = (enum FilmType)pIn->film;
     pOut->formatCode = (uint16_t)pIn->format_code;
     pOut->glassless  = pIn->glassless != 0;
     pOut->ev         = pIn->ev;
     pOut->uniA       = 0;
+
     return MS_OK;
 }
 
 int ms_detect(char *device, size_t deviceLen, char *err, size_t errlen)
 {
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
+
     if ((device == nullptr) || (deviceLen == 0))
     {
         setError(err, errlen, "device buffer is required");
@@ -168,13 +190,21 @@ int ms_detect(char *device, size_t deviceLen, char *err, size_t errlen)
     {
         setError(err, errlen, "detect: %s", errToString(rc));
     }
+
     return rc;
 }
 
 int ms_probe(const char *device, int *media, char *err, size_t errlen)
 {
-    if (media != nullptr) *media = -1;
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
+    if (media != nullptr)
+    {
+        *media = -1;
+    }
+
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
 
     const enum LogLevel oldLevel = minscanLogGetLevel();
 
@@ -199,13 +229,31 @@ int ms_probe(const char *device, int *media, char *err, size_t errlen)
     session.pTransport     = &transport;
 
     rc = sessionWaitReady(&session, 5u * 1000u);
-    if (rc == MS_OK) rc = sessionRefreshPages(&session);
-    if ((rc == MS_OK) && (media != nullptr))
+
+    if (rc == MS_OK)
     {
-        if (session.page24.media == PROTO_MEDIA_CODE_35MM)
-            *media = MS_API_MEDIA_35MM;
-        else if (session.page24.media == PROTO_MEDIA_CODE_120)
-            *media = MS_API_MEDIA_120;
+        const struct ScannerModel *pModel = scannerModelDetect(&transport);
+
+        if (pModel == nullptr)
+        {
+            rc = MS_ERR_UNSUPPORTED;
+        }
+        else
+        {
+            sessionBindModel(&session, pModel);
+        }
+    }
+
+    if (rc == MS_OK)
+    {
+        struct SessionObservation observed;
+
+        rc = sessionObserve(&session, &observed);
+
+        if ((rc == MS_OK) && observed.carrierValid && (media != nullptr))
+        {
+            *media = (observed.carrier == SCAN_CARRIER_35MM) ? MS_API_MEDIA_35MM : MS_API_MEDIA_120;
+        }
     }
 
     transportClose(&transport);
@@ -217,7 +265,10 @@ int ms_probe(const char *device, int *media, char *err, size_t errlen)
 
 MsSession *ms_open(const char *device, char *err, size_t errlen)
 {
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
 
     MsSession *pSession = calloc(1, sizeof *pSession);
 
@@ -244,15 +295,31 @@ MsSession *ms_open(const char *device, char *err, size_t errlen)
 
 void ms_frame_free(MsSession *session)
 {
-    if (session != nullptr) imageFrameFreePlanes(&session->frame);
+    if (session != nullptr)
+    {
+        imageFrameFreePlanes(&session->frame);
+    }
 }
 
 void ms_close(MsSession *session)
 {
-    if (session == nullptr) return;
+    if (session == nullptr)
+    {
+        return;
+    }
 
     ms_frame_free(session);
-    if (session->transportOpen) transportClose(&session->transport);
+
+    if (session->configured)
+    {
+        sessionDestroy(&session->session);
+    }
+
+    if (session->transportOpen)
+    {
+        transportClose(&session->transport);
+    }
+
     free(session);
 }
 
@@ -263,8 +330,15 @@ const char *ms_device(const MsSession *session)
 
 int ms_configure(MsSession *session, const MsLoadedCarrier *carrier, char *err, size_t errlen)
 {
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
-    if ((session == nullptr) || (carrier == nullptr)) return MS_ERR_RANGE;
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
+
+    if ((session == nullptr) || (carrier == nullptr))
+    {
+        return MS_ERR_RANGE;
+    }
 
     struct LoadedCarrier internal;
 
@@ -277,15 +351,23 @@ int ms_configure(MsSession *session, const MsLoadedCarrier *carrier, char *err, 
     }
 
     ms_frame_free(session);
-    rc = sessionInit(&session->session, &session->transport, &internal);
+
+    if (session->configured)
+    {
+        sessionDestroy(&session->session);
+    }
+
+    rc = sessionInitModel(&session->session, &session->transport, &internal, session->pModel);
 
     if (rc != MS_OK)
     {
         setError(err, errlen, "configure: %s", errToString(rc));
+        sessionDestroy(&session->session);
         session->configured = false;
         return rc;
     }
 
+    session->pModel = session->session.pModel;
     calibrationObserve(session->device, internal.type);
     session->carrier    = *carrier;
     session->configured = true;
@@ -294,8 +376,15 @@ int ms_configure(MsSession *session, const MsLoadedCarrier *carrier, char *err, 
 
 int ms_calibrate(MsSession *session, MsProgressFn progress, void *ctx, char *err, size_t errlen)
 {
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
-    if ((session == nullptr) || !session->configured) return MS_ERR_UNINITIALIZED;
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
+
+    if ((session == nullptr) || !session->configured)
+    {
+        return MS_ERR_UNINITIALIZED;
+    }
 
     session->session.pProgress    = (SessionProgressFn)progress;
     session->session.pProgressCtx = ctx;
@@ -312,19 +401,36 @@ int ms_calibrate(MsSession *session, MsProgressFn progress, void *ctx, char *err
         {
             (void)sessionPark(&session->session);
         }
+
         setError(err, errlen, "calibrate: %s", errToString(rc));
         return rc;
     }
+
     calibrationStore(session->device, session->session.carrier.type);
     return MS_OK;
 }
 
 int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress, void *ctx, char *err, size_t errlen)
 {
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
-    if ((session == nullptr) || (request == nullptr)) return MS_ERR_RANGE;
-    if (!session->configured) return MS_ERR_UNINITIALIZED;
-    if (request->dpi <= 0) return MS_ERR_RANGE;
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
+
+    if ((session == nullptr) || (request == nullptr))
+    {
+        return MS_ERR_RANGE;
+    }
+
+    if (!session->configured)
+    {
+        return MS_ERR_UNINITIALIZED;
+    }
+
+    if (request->dpi <= 0)
+    {
+        return MS_ERR_RANGE;
+    }
 
     ms_frame_free(session);
 
@@ -351,7 +457,8 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     }
     else
     {
-        rc = scanDivisorForDPI(is35mm ? SCAN_CARRIER_35MM : SCAN_CARRIER_120, (unsigned)request->dpi, &div);
+        rc = scanDivisorForDPI(pS->pModel, is35mm ? SCAN_CARRIER_35MM : SCAN_CARRIER_120, (unsigned)request->dpi, &div);
+
         if (rc != MS_OK)
         {
             setError(err, errlen, "invalid dpi %d", request->dpi);
@@ -360,6 +467,7 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     }
 
     rc = sessionWaitReady(pS, 60u * 1000u);
+
     if (rc != MS_OK)
     {
         setError(err, errlen, "wait ready: %s", errToString(rc));
@@ -367,6 +475,7 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     }
 
     rc = sessionCheckCarrier(pS);
+
     if (rc != MS_OK)
     {
         setError(err, errlen, "carrier check: %s", errToString(rc));
@@ -385,6 +494,7 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     }
 
     rc = sessionSelectLensStage(pS);
+
     if (rc != MS_OK)
     {
         setError(err, errlen, "lens stage: %s", errToString(rc));
@@ -396,6 +506,7 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     if (request->autofocus)
     {
         rc = sessionAutofocus(pS, (unsigned)(request->frame_group > 0 ? request->frame_group : 1), &focus);
+
         if (rc != MS_OK)
         {
             setError(err, errlen, "autofocus: %s", errToString(rc));
@@ -410,8 +521,12 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
         setError(err, errlen, "calibrate: %s", errToString(rc));
         goto fail;
     }
+
     // autofocus may have run the ladder itself; remember either path
-    if (pS->isCalibrated) calibrationStore(session->device, pS->carrier.type);
+    if (pS->isCalibrated)
+    {
+        calibrationStore(session->device, pS->carrier.type);
+    }
 
     struct Acquisition acquisition = {
         .job        = request->prescan ? SCAN_JOB_PRESCAN : SCAN_JOB_SCAN,
@@ -427,6 +542,7 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     if (request->capture_ir || request->ice)
     {
         rc = sessionReadBase(pS, div, &pBase, &baseCols);
+
         if (rc != MS_OK)
         {
             setError(err, errlen, "0x83 base read: %s", errToString(rc));
@@ -437,11 +553,13 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     struct Frame frame = {0};
 
     rc = sessionAcquire(pS, &acquisition, &frame);
+
     if (rc != MS_OK)
     {
         setError(err, errlen, "acquire: %s", errToString(rc));
         goto fail_frame;
     }
+
     if (sessionCancelRequested(pS))
     {
         setError(err, errlen, "cancelled");
@@ -457,16 +575,18 @@ int ms_scan(MsSession *session, const MsRequest *request, MsProgressFn progress,
     }
 
     const struct ImagePostParams postParams = {
-        .is35mm   = is35mm,
-        .ice      = request->ice,
-        .div      = div,
-        .pBase    = pBase,
-        .baseCols = baseCols,
+        .is35mm        = is35mm,
+        .ice           = request->ice,
+        .div           = div,
+        .pBase         = pBase,
+        .baseCols      = baseCols,
+        .pBaseStrength = (pS->pModel != nullptr) ? pS->pModel->pLimits->baseGain : nullptr,
     };
 
     rc = imagePostprocess(&frame, &postParams);
     free(pBase);
     pBase = nullptr;
+
     if (rc != MS_OK)
     {
         setError(err, errlen, "image pipeline: %s", errToString(rc));
@@ -481,10 +601,16 @@ fail_frame:
     free(pBase);
     pBase = nullptr;
     imageFrameFreePlanes(&frame);
+
 fail:
     free(pBase);
     pS->pProgress = nullptr;
-    if (err != nullptr && errlen > 0 && err[0] == '\0') setError(err, errlen, "%s", errToString(rc));
+
+    if (err != nullptr && errlen > 0 && err[0] == '\0')
+    {
+        setError(err, errlen, "%s", errToString(rc));
+    }
+
     return rc;
 }
 
@@ -498,24 +624,55 @@ void ms_cancel(MsSession *session)
 
 int ms_frame_geometry(const MsSession *session, int *rows, int *cols, int *planes, size_t *row_stride)
 {
-    if ((session == nullptr) || (session->frame.ppPlanes == nullptr)) return MS_ERR_UNINITIALIZED;
-    if (rows != nullptr) *rows = session->frame.rows;
-    if (cols != nullptr) *cols = session->frame.cols;
-    if (planes != nullptr) *planes = session->frame.numPlanes;
-    if (row_stride != nullptr) *row_stride = session->frame.rowStride;
+    if ((session == nullptr) || (session->frame.ppPlanes == nullptr))
+    {
+        return MS_ERR_UNINITIALIZED;
+    }
+
+    if (rows != nullptr)
+    {
+        *rows = session->frame.rows;
+    }
+
+    if (cols != nullptr)
+    {
+        *cols = session->frame.cols;
+    }
+
+    if (planes != nullptr)
+    {
+        *planes = session->frame.numPlanes;
+    }
+
+    if (row_stride != nullptr)
+    {
+        *row_stride = session->frame.rowStride;
+    }
+
     return MS_OK;
 }
 
 const uint16_t *ms_frame_plane(const MsSession *session, int plane)
 {
-    if ((session == nullptr) || (plane < 0) || (plane >= session->frame.numPlanes)) return nullptr;
+    if ((session == nullptr) || (plane < 0) || (plane >= session->frame.numPlanes))
+    {
+        return nullptr;
+    }
+
     return session->frame.ppPlanes[plane];
 }
 
 int ms_eject(MsSession *session, char *err, size_t errlen)
 {
-    if ((err != nullptr) && (errlen > 0)) err[0] = '\0';
-    if (session == nullptr) return MS_ERR_RANGE;
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
+
+    if (session == nullptr)
+    {
+        return MS_ERR_RANGE;
+    }
 
     // eject needs no carrier configuration: bind the transport directly so a
     // fresh session can eject what an earlier run left in the scanner
@@ -526,5 +683,16 @@ int ms_eject(MsSession *session, char *err, size_t errlen)
         setError(err, errlen, "eject: %s", errToString(rc));
         return rc;
     }
+
     return MS_OK;
+}
+
+int ms_model_id(const MsSession *session)
+{
+    return (session != nullptr && session->pModel != nullptr) ? (int)session->pModel->id : -1;
+}
+
+const char *ms_model_name(const MsSession *session)
+{
+    return (session != nullptr && session->pModel != nullptr) ? scannerModelName(session->pModel->id) : nullptr;
 }

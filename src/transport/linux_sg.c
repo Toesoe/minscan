@@ -280,6 +280,7 @@ static void linuxSGTransportClose(struct Transport *pTransport)
 }
 
 static const struct TransportOps linuxSGTransportOps = {
+    .kind   = TRANSPORT_KIND_SCSI,
     .detect = linuxSGDetect,
     .open   = linuxSGTransportOpen,
     .exec   = linuxSGTransportExec,

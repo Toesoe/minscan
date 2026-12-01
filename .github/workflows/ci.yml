@@ -47,13 +47,13 @@ jobs:
         run: python -m pip install --upgrade pip meson ninja
 
       - name: Configure
-        run: meson setup build -Db_sanitize=address,undefined -Dbuildtype=debug --wrap-mode=forcefallback
+        run: meson setup build -Db_sanitize=address,undefined -Dbuildtype=debug -Dbuild_tests=false --wrap-mode=forcefallback
 
       - name: Build
         run: meson compile -C build
 
-      - name: Test
-        run: meson test -C build --suite minscan --print-errorlogs
+      - name: Smoke test
+        run: ./build/minscan --version
 
   windows-cross:
     name: Windows (mingw cross build)

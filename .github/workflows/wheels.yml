@@ -38,10 +38,10 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc
 
       - uses: actions/setup-python@v5
         with:
@@ -59,7 +59,7 @@ jobs:
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
         run: |
           rem meson-python picks the compiler from CC/AR; no native file needed
-          set "PATH=C:\msys64\mingw64\bin;%PATH%"
+          set "PATH=C:\msys64\ucrt64\bin;%PATH%"
           set "CC=x86_64-w64-mingw32-gcc"
           set "AR=ar"
           "%pythonLocation%\python.exe" -m cibuildwheel --output-dir wheelhouse

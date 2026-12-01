@@ -552,6 +552,7 @@ static void win32Close(struct Transport *pTransport)
 }
 
 static const struct TransportOps win32Ops = {
+    .kind   = TRANSPORT_KIND_SCSI,
     .detect = win32Detect,
     .open   = win32Open,
     .exec   = win32Exec,

@@ -40,7 +40,7 @@
 #define FOCUS_WORD             0x7f00u
 #define FOCUS_WORD_OPEN        0xff00u
 
-#define FOCUS_PAGE25_LEN       11u ///< page 0x25 MODE SENSE allocation length
+#define AF5000_PAGE25_READ_LEN       11u ///< page 0x25 MODE SENSE allocation length
 #define FOCUS_READY_TIMEOUT_MS (60u * TIME_PER_SEC)
 #define FOCUS_IDLE_TIMEOUT_MS  (1u * TIME_PER_SEC)
 
@@ -220,14 +220,14 @@ static int focusSetup(struct Session *pSession, enum Job job, struct Descriptor 
 
     if (job == SCAN_JOB_FOCUS_OPEN)
     {
-        exposure = sessionFocusOpenExposureFor(pSession->carrier.type);
+        exposure = af5000FocusOpenExposureFor(pSession->carrier.type);
     }
     else
     {
-        exposure = sessionFocusExposureFor(pSession->carrier.type);
+        exposure = af5000FocusExposureFor(pSession->carrier.type);
     }
 
-    int rc = sessionBuildFocusDescriptor(pSession, job, &exposure, pBaseOut);
+    int rc = af5000BuildFocusDescriptor(pSession, job, &exposure, pBaseOut);
 
     if (rc != MS_OK)
     {
@@ -297,7 +297,7 @@ static int findFocusPeak(const struct FocusSample *pSamples, int count)
     return chosen;
 }
 
-int sessionAutofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocus)
+int af5000Autofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocus)
 {
     if ((pSession == nullptr) || (pSession->pTransport == nullptr) || (pOutFocus == nullptr))
     {
@@ -306,7 +306,7 @@ int sessionAutofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocu
 
     unsigned maxGroup;
 
-    if ((sessionMaxFrameGroup(pSession->carrier.type, &maxGroup) != MS_OK) || (frame > maxGroup))
+    if ((scannerModelMaxFrameGroup(pSession->pModel, pSession->carrier.type, &maxGroup) != MS_OK) || (frame > maxGroup))
     {
         return MS_ERR_RANGE;
     }
@@ -332,9 +332,9 @@ int sessionAutofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocu
         return rc;
     }
 
-    if (sessionSatIsZero(sessionSatFor(pSession, pSession->carrier.type)))
+    if (af5000SatIsZero(af5000SatFor(pSession, pSession->carrier.type)))
     {
-        rc = sessionReadSatExpTime(pSession);
+        rc = af5000ReadExposure(pSession);
 
         if (rc != MS_OK)
         {
@@ -367,7 +367,7 @@ int sessionAutofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocu
         return rc;
     }
 
-    rc = sessionWaitIdle(pSession, FOCUS_IDLE_TIMEOUT_MS);
+    rc = af5000WaitIdle(pSession, FOCUS_IDLE_TIMEOUT_MS);
 
     if (rc != MS_OK)
     {
@@ -376,15 +376,15 @@ int sessionAutofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocu
         minscanLog(MS_LOG_WARN, "focus: page 0x28 not idle (%s); continuing", errToString(rc));
     }
 
-    uint8_t buf[FOCUS_PAGE25_LEN];
+    uint8_t buf[AF5000_PAGE25_READ_LEN];
 
-    if (sessionModeSense(pSession, PROTO_PAGE_LENS, (uint8_t)FOCUS_PAGE25_LEN, buf, sizeof buf) != MS_OK ||
-        protoPage25Parse(buf, sizeof buf, &pSession->page25) != MS_OK)
+    if (sessionModeSense(pSession, PROTO_PAGE_LENS, (uint8_t)AF5000_PAGE25_READ_LEN, buf, sizeof buf) != MS_OK ||
+        protoPage25Parse(buf, sizeof buf, &af5000State(pSession)->page25) != MS_OK)
     {
         return MS_ERR_PROTO;
     }
 
-    int16_t startFocus = pSession->page25.focus;
+    int16_t startFocus = af5000State(pSession)->page25.focus;
 
     pSession->focus = startFocus;
     *pOutFocus      = startFocus;
@@ -575,16 +575,16 @@ int sessionAutofocus(struct Session *pSession, unsigned frame, int16_t *pOutFocu
 
     focusLog(pSession, "commit", (int16_t)best, metric);
 
-    if (sessionModeSense(pSession, PROTO_PAGE_LENS, (uint8_t)FOCUS_PAGE25_LEN, buf, sizeof buf) != MS_OK ||
-        protoPage25Parse(buf, sizeof buf, &pSession->page25) != MS_OK)
+    if (sessionModeSense(pSession, PROTO_PAGE_LENS, (uint8_t)AF5000_PAGE25_READ_LEN, buf, sizeof buf) != MS_OK ||
+        protoPage25Parse(buf, sizeof buf, &af5000State(pSession)->page25) != MS_OK)
     {
         rc = MS_ERR_PROTO;
         goto cleanup;
     }
 
-    if (pSession->page25.focus != (int16_t)best)
+    if (af5000State(pSession)->page25.focus != (int16_t)best)
     {
-        minscanLog(MS_LOG_ERROR, "focus: page 0x25 readback %+d, want %+d", pSession->page25.focus, best);
+        minscanLog(MS_LOG_ERROR, "focus: page 0x25 readback %+d, want %+d", af5000State(pSession)->page25.focus, best);
         rc = MS_ERR_PROTO;
         goto cleanup;
     }
@@ -616,7 +616,7 @@ cleanup:
  * @note writes a focus descriptor, takes FOCUS_MEASURE_READS readings, then verifies that page 0x25
  *       reports @p focus and stores it as the session focus. does not park
  */
-int sessionMeasureFocus(struct Session *pSession, int16_t focus, double *pOutScore)
+int af5000MeasureFocus(struct Session *pSession, int16_t focus, double *pOutScore)
 {
     if ((pSession == nullptr) || (pSession->pTransport == nullptr) || (pOutScore == nullptr))
     {
@@ -646,18 +646,18 @@ int sessionMeasureFocus(struct Session *pSession, int16_t focus, double *pOutSco
         return rc;
     }
 
-    uint8_t buf[FOCUS_PAGE25_LEN];
+    uint8_t buf[AF5000_PAGE25_READ_LEN];
 
     // the descriptor write is the focus setter; verify the device took it
-    if (sessionModeSense(pSession, PROTO_PAGE_LENS, (uint8_t)FOCUS_PAGE25_LEN, buf, sizeof buf) != MS_OK ||
-        protoPage25Parse(buf, sizeof buf, &pSession->page25) != MS_OK)
+    if (sessionModeSense(pSession, PROTO_PAGE_LENS, (uint8_t)AF5000_PAGE25_READ_LEN, buf, sizeof buf) != MS_OK ||
+        protoPage25Parse(buf, sizeof buf, &af5000State(pSession)->page25) != MS_OK)
     {
         return MS_ERR_PROTO;
     }
 
-    if (pSession->page25.focus != focus)
+    if (af5000State(pSession)->page25.focus != focus)
     {
-        minscanLog(MS_LOG_ERROR, "focus: page 0x25 readback %+d, want %+d", pSession->page25.focus, focus);
+        minscanLog(MS_LOG_ERROR, "focus: page 0x25 readback %+d, want %+d", af5000State(pSession)->page25.focus, focus);
         return MS_ERR_PROTO;
     }
 

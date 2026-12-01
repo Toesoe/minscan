@@ -195,7 +195,7 @@ static enum ScanParseResult scanParseArgs(int argc, char **argv, arg_dstr_t res,
             arg_freetable(argtable, sizeof argtable / sizeof argtable[0]);
             return SCAN_PARSE_ERROR;
         }
-        if (scanDivisorForDPI(pOut->media, (unsigned)dpi->ival[0], &pOut->div) != MS_OK)
+        if (scanDivisorForDPI(scannerModelDefault(), pOut->media, (unsigned)dpi->ival[0], &pOut->div) != MS_OK)
         {
             minscanLog(MS_LOG_ERROR, "scan: dpi %d is not a valid %s stage divisor", dpi->ival[0],
                        pOut->is35mm ? "35mm" : "120");
@@ -398,11 +398,12 @@ static int scanCapture(const struct ScanOptions *pOpts)
     }
 
     const struct ImagePostParams postParams = {
-        .is35mm   = pOpts->is35mm,
-        .ice      = pOpts->ice,
-        .div      = acquisition.div,
-        .pBase    = pBase,
-        .baseCols = baseCols,
+        .is35mm        = pOpts->is35mm,
+        .ice           = pOpts->ice,
+        .div           = acquisition.div,
+        .pBase         = pBase,
+        .baseCols      = baseCols,
+        .pBaseStrength = (session.pModel != nullptr) ? session.pModel->pLimits->baseGain : nullptr,
     };
 
     rc = imagePostprocess(&imageFrame, &postParams);
@@ -411,9 +412,12 @@ static int scanCapture(const struct ScanOptions *pOpts)
 
     if (rc == MS_OK)
     {
-        double par = (double)acquisition.div * (double)imageFrame.rows /
-                     (pOpts->is35mm ? IMAGE_MAX_ROWS_35 : IMAGE_MAX_ROWS_120);
-        rc         = tiffWrite(pOpts->szOut, &imageFrame, par, pOpts->rgb, pOpts->separateIR);
+        const unsigned family  = pOpts->is35mm ? SCAN_CARRIER_35MM : SCAN_CARRIER_120;
+        const unsigned maxRows = (session.pModel != nullptr) ? session.pModel->pLimits->maxRows[family] :
+                                                               IMAGE_MAX_ROWS_120;
+        double         par     = (double)acquisition.div * (double)imageFrame.rows / (double)maxRows;
+
+        rc = tiffWrite(pOpts->szOut, &imageFrame, par, pOpts->rgb, pOpts->separateIR);
     }
 
     if (rc != MS_OK)
@@ -448,6 +452,7 @@ done:
     free(pBase);
     imageFrameFreePlanes(&imageFrame);
     cliRestoreCancel();
+    sessionDestroy(&session);
     transportClose(&transport);
     return rc;
 }

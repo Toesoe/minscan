@@ -31,6 +31,7 @@ static void unsupported_close(struct Transport *pTransport)
 }
 
 static const struct TransportOps unsupported_ops = {
+    .kind  = TRANSPORT_KIND_SCSI,
     .open  = unsupported_open,
     .exec  = unsupported_exec,
     .close = unsupported_close,

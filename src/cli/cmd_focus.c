@@ -153,6 +153,7 @@ int cmd_focus(int argc, char **argv, arg_dstr_t res, void *ctx)
     }
 
     cliRestoreCancel();
+    sessionDestroy(&session);
     transportClose(&transport);
     arg_freetable(argtable, sizeof argtable / sizeof argtable[0]);
 

@@ -1,15 +1,15 @@
 /**
  * @file exposure.c
- * @author your name (you@domain.com)
- * @brief
+ * @author Toesoe
+ * @brief AF-5000 exposure derivation and descriptor construction
  * @version 0.1
- * @date 18-11-2026
+ * @date 2026-12-01
  *
  * @copyright Copyright (c) 2026
- *
  */
 
 #include "internal.h"
+
 #include "src/core/error.h"
 #include "src/core/scan/job.h"
 
@@ -29,19 +29,20 @@
 #define FOCUS_OPEN_120_GREEN 499
 #define FOCUS_OPEN_120_BLUE  392
 
-bool sessionSatIsZero(const struct Sat *pSat)
+bool af5000SatIsZero(const struct Sat *pSat)
 {
     return (pSat == nullptr) || ((pSat->red == 0) && (pSat->green == 0) && (pSat->blue == 0) && (pSat->ir == 0));
 }
 
-int sessionDeriveExposure(const struct Session *pSession, const struct Acquisition *pAcquisition, struct Exposure *pOut)
+int af5000DeriveExposure(const struct Session *pSession, const struct Acquisition *pAcquisition,
+                         struct Exposure *pOut)
 {
     if ((pSession == nullptr) || (pAcquisition == nullptr) || (pOut == nullptr))
     {
         return MS_ERR_RANGE;
     }
 
-    const struct Sat *pSat = sessionSatFor(pSession, pSession->carrier.type);
+    const struct Sat *pSat = af5000SatFor(pSession, pSession->carrier.type);
 
     if (pSat == nullptr)
     {
@@ -71,8 +72,8 @@ int sessionDeriveExposure(const struct Session *pSession, const struct Acquisiti
     return exposureFromSat(pSat, pSession->carrier.film, glassHolder, ev, prescan, pAcquisition->ir, pOut);
 }
 
-int sessionBuildJobDescriptor(const struct Session *pSession, const struct Acquisition *pAcquisition, enum Job job,
-                              const struct Exposure *pExposure, struct Descriptor *pDescriptorOut)
+int af5000BuildJobDescriptor(const struct Session *pSession, const struct Acquisition *pAcquisition, enum Job job,
+                             const struct Exposure *pExposure, struct Descriptor *pDescriptorOut)
 {
     if ((pSession == nullptr) || (pAcquisition == nullptr) || (pExposure == nullptr) || (pDescriptorOut == nullptr))
     {
@@ -82,6 +83,7 @@ int sessionBuildJobDescriptor(const struct Session *pSession, const struct Acqui
     int16_t focus = (pAcquisition->focus != 0) ? pAcquisition->focus : pSession->focus;
 
     struct DescriptorParameters params = {
+        .pModel     = pSession->pModel,
         .carrier    = pSession->carrier.type,
         .job        = job,
         .film       = pSession->carrier.film,
@@ -97,8 +99,8 @@ int sessionBuildJobDescriptor(const struct Session *pSession, const struct Acqui
     return scanBuildDescriptor(&params, pDescriptorOut);
 }
 
-int sessionBuildFocusDescriptor(const struct Session *pSession, enum Job job, const struct Exposure *pExposure,
-                                struct Descriptor *pDescriptorOut)
+int af5000BuildFocusDescriptor(const struct Session *pSession, enum Job job, const struct Exposure *pExposure,
+                               struct Descriptor *pDescriptorOut)
 {
     if ((pSession == nullptr) || (pExposure == nullptr) || (pDescriptorOut == nullptr))
     {
@@ -106,6 +108,7 @@ int sessionBuildFocusDescriptor(const struct Session *pSession, enum Job job, co
     }
 
     struct DescriptorParameters params = {
+        .pModel     = pSession->pModel,
         .carrier    = pSession->carrier.type,
         .job        = job,
         .film       = pSession->carrier.film,
@@ -121,7 +124,7 @@ int sessionBuildFocusDescriptor(const struct Session *pSession, enum Job job, co
     return scanBuildDescriptor(&params, pDescriptorOut);
 }
 
-struct Exposure sessionFocusExposureFor(enum Carrier carrier)
+struct Exposure af5000FocusExposureFor(enum Carrier carrier)
 {
     if (carrier == SCAN_CARRIER_35MM)
     {
@@ -130,7 +133,7 @@ struct Exposure sessionFocusExposureFor(enum Carrier carrier)
     return (struct Exposure){.red = FOCUS_120_RED, .green = FOCUS_120_GREEN, .blue = FOCUS_120_BLUE, .ir = 0};
 }
 
-struct Exposure sessionFocusOpenExposureFor(enum Carrier carrier)
+struct Exposure af5000FocusOpenExposureFor(enum Carrier carrier)
 {
     if (carrier == SCAN_CARRIER_35MM)
     {

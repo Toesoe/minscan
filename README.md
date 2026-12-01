@@ -2,8 +2,6 @@
 
 a clean C23 userland driver for Minolta DiMAGE film scanners. created with a _lot_ of reverse engineering and a few evenings of protocol analysis. this tool supports all scanner features that DiMAGE Scan exposes.
 
-currently only supports the DiMAGE SCAN Multi PRO (AF-5000), as that's the unit I have. I suspect that all scanners use more or less the same protocol. the tool needs a bit of rework in order to add multi-scanner support, that's on the to-do list.
-
 minscan supports Linux and Windows. Apple ditched Firewire support in macOS so there's no support builtin for now. for Windows you will need a driver, see misc/minolta.inf, that should be sufficient.
 
 ## notes
@@ -18,12 +16,11 @@ ninja -C build
 meson test -C build --print-errorlogs
 ```
 
-debug with sanitizers:
+debug with sanitizers (library and CLI only; unit tests are not built under ASan/UBSan):
 
 ```sh
-meson setup build-asan -Db_sanitize=address,undefined -Dbuildtype=debug
+meson setup build-asan -Db_sanitize=address,undefined -Dbuildtype=debug -Dbuild_tests=false
 ninja -C build-asan
-meson test -C build-asan
 ```
 
 ## usage

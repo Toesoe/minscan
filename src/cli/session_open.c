@@ -31,6 +31,7 @@ int cliOpenSession(const char *szTag, const char *szDevice, struct LoadedCarrier
     if (rc != MS_OK)
     {
         minscanLog(MS_LOG_ERROR, "%s: lens stage: %s", szTag, errToString(rc));
+        sessionDestroy(pSession);
         transportClose(pTransport);
         return rc;
     }
@@ -40,6 +41,7 @@ int cliOpenSession(const char *szTag, const char *szDevice, struct LoadedCarrier
     if (rc != MS_OK)
     {
         minscanLog(MS_LOG_ERROR, "%s: frame group %u: %s", szTag, frameGroup, errToString(rc));
+        sessionDestroy(pSession);
         transportClose(pTransport);
         return rc;
     }

@@ -115,6 +115,12 @@ void ms_frame_free(MsSession *session);
 /** @brief eject the carrier (31 00); returns 0 on success */
 int ms_eject(MsSession *session, char *err, size_t errlen);
 
+/** @brief detected model key (stable enum), or -1 when the session is null or not configured */
+int ms_model_id(const MsSession *session);
+
+/** @brief detected model display name, or nullptr when the session is null or not configured */
+const char *ms_model_name(const MsSession *session);
+
 #ifdef __cplusplus
 }
 #endif

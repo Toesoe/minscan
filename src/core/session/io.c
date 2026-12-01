@@ -1,12 +1,14 @@
 /**
  * @file io.c
  * @author your name (you@domain.com)
- * @brief session-level SCSI I/O: retries, mode pages, descriptor write, quiesce and park
+ * @brief session-level I/O helpers: retries, mode pages, descriptor write, quiesce and park
  * @version 0.1
  * @date 18-11-2026
  *
  * @copyright Copyright (c) 2026
  *
+ * @note this file is device-neutral: it exposes the transport primitives a model backend builds on. page-specific
+ *       loops (for example an idle poll on a status page) live in the backend that owns the page.
  */
 
 #include "internal.h"
@@ -14,24 +16,21 @@
 #include "src/core/log.h"
 #include "src/core/wire/cdb.h"
 #include "src/core/wire/descriptor.h"
-#include "src/core/wire/pages.h"
 #include "src/core/wire/scsi.h"
 #include "src/platform/time.h"
 #include "src/transport/transport.h"
 
-#define IO_RETRY_LIMIT        200
-#define IO_RETRY_MS           100u
+#define IO_RETRY_LIMIT           200
+#define IO_RETRY_MS              100u
 
-#define MODE_TIMEOUT_MS       5000u
-#define DESC_WRITE_TIMEOUT_MS 10000u
-#define PARK_TIMEOUT_MS       10000u
-#define EJECT_TIMEOUT_MS      10000u
+#define MODE_TIMEOUT_MS          5000u
+#define DESC_WRITE_TIMEOUT_MS    10000u
+#define PARK_TIMEOUT_MS          10000u
+#define EJECT_TIMEOUT_MS         10000u
 
-#define IDLE_POLL_MS          100u
-#define IDLE_TIMEOUT_MS       (10u * TIME_PER_SEC)
-
-#define STATUS_IDLE           0x0000u
-#define STATUS_UNKNOWN        0xffffu
+#define READY_TIMEOUT_MS         (60u * TIME_PER_SEC)
+#define READY_ATTEMPT_TIMEOUT_MS 5000u
+#define READY_POLL_MS            100u
 
 int sessionLogScsiError(const char *szOperation, const struct TransportResult *pRes)
 {
@@ -227,61 +226,7 @@ void sessionQuiesceUnlessTimeout(struct Session *pSession, int rc)
     }
 }
 
-int sessionWaitIdle(struct Session *pSession, unsigned timeoutMs)
-{
-    if (timeoutMs == 0)
-    {
-        timeoutMs = IDLE_TIMEOUT_MS;
-    }
-
-    struct TimeDeadline deadline;
-
-    if (timeDeadlineAfter(timeoutMs, &deadline) != MS_OK)
-    {
-        return MS_ERR_IO;
-    }
-
-    uint8_t  buf[SESSION_PAGE28_READ_LEN];
-    int      lastRc     = MS_OK;
-    uint16_t lastStatus = STATUS_UNKNOWN;
-
-    while (!timeIsDeadlineExpired(&deadline))
-    {
-        if (sessionCancelRequested(pSession))
-        {
-            return MS_ERR;
-        }
-
-        int rc = sessionModeSense(pSession, PROTO_PAGE_JOB, (uint8_t)SESSION_PAGE28_READ_LEN, buf, sizeof buf);
-
-        if (rc == MS_OK && protoPage28Parse(buf, sizeof buf, &pSession->page28) == MS_OK)
-        {
-            lastRc     = MS_OK;
-            lastStatus = pSession->page28.status;
-
-            if (lastStatus == STATUS_IDLE)
-            {
-                return MS_OK;
-            }
-        }
-        else
-        {
-            lastRc = (rc != MS_OK) ? rc : MS_ERR_PROTO;
-        }
-
-        (void)timeSleepMs(IDLE_POLL_MS);
-    }
-
-    if (lastRc != MS_OK)
-    {
-        return lastRc;
-    }
-
-    minscanLog(MS_LOG_DEBUG, "wait idle: page 0x28 status 0x%04x", lastStatus);
-    return MS_ERR_NOT_READY;
-}
-
-int sessionPark(struct Session *pSession)
+int sessionParkTransport(struct Session *pSession)
 {
     if (pSession == nullptr || pSession->pTransport == nullptr)
     {
@@ -321,11 +266,85 @@ int sessionEjectTransport(const struct Transport *pTransport)
     return MS_OK;
 }
 
-int sessionEject(struct Session *pSession)
+int sessionWaitReady(struct Session *pSession, unsigned timeoutMs)
 {
-    if (pSession == nullptr)
+    if (pSession == nullptr || pSession->pTransport == nullptr)
     {
         return MS_ERR_RANGE;
     }
-    return sessionEjectTransport(pSession->pTransport);
+
+    if (timeoutMs == 0)
+    {
+        timeoutMs = READY_TIMEOUT_MS;
+    }
+
+    struct TimeDeadline deadline;
+
+    if (timeDeadlineAfter(timeoutMs, &deadline) != MS_OK)
+    {
+        return MS_ERR_IO;
+    }
+
+    uint8_t                cdb[6];
+    struct TransportResult res;
+    size_t                 cdbLen = protoCDBTUR(cdb);
+
+    while (!timeIsDeadlineExpired(&deadline))
+    {
+        if (sessionCancelRequested(pSession))
+        {
+            return MS_ERR;
+        }
+
+        int rc = transportExec(pSession->pTransport, cdb, cdbLen, TRANSPORT_DIR_NONE, nullptr, 0,
+                               READY_ATTEMPT_TIMEOUT_MS, &res);
+
+        if (rc == MS_ERR_BUSY)
+        {
+            (void)timeSleepMs(READY_POLL_MS);
+            continue;
+        }
+
+        if (rc != MS_OK)
+        {
+            return rc;
+        }
+
+        if (res.status == PROTO_SCSI_GOOD)
+        {
+            return MS_OK;
+        }
+
+        if (res.status == PROTO_SCSI_BUSY)
+        {
+            (void)timeSleepMs(READY_POLL_MS);
+            continue;
+        }
+
+        if (res.status != PROTO_SCSI_CHECK_CONDITION || res.senseLen < SESSION_SENSE_FIXED_LEN)
+        {
+            return MS_ERR_PROTO;
+        }
+
+        uint8_t  key  = res.sense[2] & 0x0f;
+        uint8_t  asc  = res.sense[12];
+        uint8_t  ascq = res.sense[13];
+        uint16_t code = (uint16_t)(((uint16_t)asc << 8) | ascq);
+
+        if (key == PROTO_SK_UNIT_ATTENTION)
+        {
+            continue;
+        }
+
+        if (key == PROTO_SK_NOT_READY && code == PROTO_SC_NOT_READY_BECOMING_READY)
+        {
+            (void)timeSleepMs(READY_POLL_MS);
+            continue;
+        }
+
+        minscanLog(MS_LOG_ERROR, "wait ready: CHECK CONDITION key=%02x asc=%02x ascq=%02x", key, asc, ascq);
+        return MS_ERR_NOT_READY; // hard NOT READY / other sense
+    }
+
+    return MS_ERR_NOT_READY;
 }

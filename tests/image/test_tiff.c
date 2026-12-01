@@ -3,12 +3,56 @@
 #include "src/core/image/tiff.h"
 #include "test.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tiffio.h>
+
+#ifdef _WIN32
+#include <process.h>
+#define TEST_GETPID() _getpid()
+#else
 #include <unistd.h>
+#define TEST_GETPID() getpid()
+#endif
+
+/** @brief create a unique scratch path in the platform temp directory */
+static bool makeTempPath(char *buf, size_t len)
+{
+    const char *dir = getenv("TMPDIR");
+
+#ifdef _WIN32
+    if ((dir == nullptr) || (dir[0] == '\0'))
+    {
+        dir = getenv("TEMP");
+    }
+#endif
+
+    if ((dir == nullptr) || (dir[0] == '\0'))
+    {
+        dir = ".";
+    }
+
+    for (unsigned attempt = 0; attempt < 1000; attempt++)
+    {
+        if (snprintf(buf, len, "%s/minscan_tiff_%ld_%u", dir, (long)TEST_GETPID(), attempt) >= (int)len)
+        {
+            return false;
+        }
+
+        FILE *pProbe = fopen(buf, "rb");
+
+        if (pProbe == nullptr)
+        {
+            return true;
+        }
+        fclose(pProbe);
+    }
+
+    return false;
+}
 
 static void frameSet(struct Frame *pFrame, int plane, int row, int col, uint16_t value)
 {
@@ -23,17 +67,28 @@ static uint16_t frameGet(const struct Frame *pFrame, int plane, int row, int col
     return pRow[col];
 }
 
+/** @brief true when a regular file can be opened for reading */
+static bool fileExists(const char *szPath)
+{
+    FILE *pFile = fopen(szPath, "rb");
+
+    if (pFile == nullptr)
+    {
+        return false;
+    }
+    fclose(pFile);
+    return true;
+}
+
 int main(void)
 {
-    char path[] = "/tmp/minscan_tiff_XXXXXX";
-    int  fd     = mkstemp(path);
+    char path[512];
 
-    if (fd < 0)
+    if (!makeTempPath(path, sizeof path))
     {
-        fprintf(stderr, "mkstemp failed\n");
+        fprintf(stderr, "temp path failed\n");
         return 1;
     }
-    close(fd);
 
     const int rows = 6;
     const int cols = 8;
@@ -87,18 +142,18 @@ int main(void)
             for (int col = 0; col < cols; col++)
                 frameSet(&frame4, channel, row, col, (uint16_t)(2000 + channel * 100 + row * 10 + col));
 
-    char irPath[300];
+    char irPath[sizeof path + 8];
     CHECK(snprintf(irPath, sizeof irPath, "%s_IR", path) > 0);
-    unlink(irPath);
+    remove(irPath);
 
     // --ir: RGB output plus the _IR sidecar
     CHECK(tiffWrite(path, &frame4, 1.0, false, true) == MS_OK);
-    CHECK(access(irPath, F_OK) == 0);
-    unlink(irPath);
+    CHECK(fileExists(irPath));
+    remove(irPath);
 
     // plain RGB (IR omitted): no sidecar
     CHECK(tiffWrite(path, &frame4, 1.0, false, false) == MS_OK);
-    CHECK(access(irPath, F_OK) != 0);
+    CHECK(!fileExists(irPath));
 
     TIFF *pRgb = TIFFOpen(path, "r");
     CHECK(pRgb != nullptr);
@@ -113,7 +168,7 @@ int main(void)
 
     // --rgbi alone writes 4 samples, no sidecar
     CHECK(tiffWrite(path, &frame4, 1.0, true, false) == MS_OK);
-    CHECK(access(irPath, F_OK) != 0);
+    CHECK(!fileExists(irPath));
 
     pRgb = TIFFOpen(path, "r");
     CHECK(pRgb != nullptr);
@@ -123,8 +178,8 @@ int main(void)
 
     // --ir --rgbi writes 4 samples and the sidecar
     CHECK(tiffWrite(path, &frame4, 1.0, true, true) == MS_OK);
-    CHECK(access(irPath, F_OK) == 0);
-    unlink(irPath);
+    CHECK(fileExists(irPath));
+    remove(irPath);
 
     pRgb = TIFFOpen(path, "r");
     CHECK(pRgb != nullptr);
@@ -132,10 +187,10 @@ int main(void)
     CHECK(samples == 4);
     TIFFClose(pRgb);
 
-    unlink(irPath);
+    remove(irPath);
     imageFrameFreePlanes(&frame4);
 
-    unlink(path);
+    remove(path);
     imageFrameFreePlanes(&frame);
     return 0;
 }

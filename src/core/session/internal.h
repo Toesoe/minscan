@@ -1,12 +1,13 @@
 /**
  * @file internal.h
- * @author your name (you@domain.com)
- * @brief
+ * @brief framework helpers shared by the session layer and model backends
  * @version 0.1
  * @date 18-11-2026
  *
  * @copyright Copyright (c) 2026
  *
+ * @note this is the API a model backend may use. device pages, page lengths and selector words do not belong here;
+ *       they live under src/core/backend/.
  */
 
 #ifndef SESSION_INTERNAL_H_
@@ -20,10 +21,6 @@
 
 #define SESSION_READ_TIMEOUT_MS 10000u
 #define SESSION_SENSE_FIXED_LEN 14u ///< fixed sense: key at +2, asc at +12, ascq at +13
-
-#define SESSION_PAGE24_READ_LEN 9u  ///< page 0x24 MODE SENSE response length
-#define SESSION_PAGE25_READ_LEN 11u ///< page 0x25 MODE SENSE response length
-#define SESSION_PAGE28_READ_LEN 8u  ///< page 0x28 MODE SENSE response length
 
 #define SESSION_FOCUS_MIN       (-250)
 #define SESSION_FOCUS_MAX       250
@@ -115,33 +112,12 @@ int sessionQuiesce(struct Session *pSession);
 void sessionQuiesceUnlessTimeout(struct Session *pSession, int rc);
 
 /**
- * @brief polls the scanner's status page (0x28) until status == 0
+ * @brief send the vendor park command over a session transport
  *
  * @param pSession pointer to active session
- * @param timeoutMs timeout in millisecs; defaults to 10000
- * @return int status code: MS_OK when idled, or MS_ERR_NOT_READY when timed out
- */
-int sessionWaitIdle(struct Session *pSession, unsigned timeoutMs);
-
-// probe.c
-
-/**
- * @brief retrieve the maximum frame group number for a carrier type
- *
- * @param carrier currently loaded carrier
- * @param pMaxGroup maximum frame group number
  * @return int status code
  */
-int sessionMaxFrameGroup(enum Carrier carrier, unsigned *pMaxGroup);
-
-/**
- * @brief convert a ProtoMediaCode enum (from page 0x24) to a Carrier enum
- *
- * @param code ProtoMediaCode value
- * @param pCarrierOut carrier
- * @return int status code
- */
-int sessionCarrierForMediaCode(enum ProtoMediaCode code, enum Carrier *pCarrierOut);
+int sessionParkTransport(struct Session *pSession);
 
 /**
  * @brief wait until scanner is ready (TUR poll loop). uses transportExec directly, bypasses sessionExec
@@ -152,85 +128,13 @@ int sessionCarrierForMediaCode(enum ProtoMediaCode code, enum Carrier *pCarrierO
  */
 int sessionWaitReady(struct Session *pSession, unsigned timeoutMs);
 
-/**
- * @brief read the SatExpTime quadruples for both 35mm and 120 into the active session
- *
- * @param pSession pointer to active sesssion
- * @return int status code
- */
-int sessionReadSatExpTime(struct Session *pSession);
+// session.c
 
 /**
- * @brief obtain a pointer to the Sat quadruple for a carrier
+ * @brief model in effect for a session, falling back to the default profile
  *
- * @param pSession pointer to active session
- * @param carrier carrier
- * @return const struct Sat* quadruple
+ * @note lets the test harness and pre-init callers use the dispatch helpers without a detected model
  */
-const struct Sat *sessionSatFor(const struct Session *pSession, enum Carrier carrier);
-
-// exposure.c
-
-/**
- * @brief return true if pSat is zero
- *
- * @param pSat pointer to Sat struct
- * @return true if zero
- * @return false if not
- */
-bool sessionSatIsZero(const struct Sat *pSat);
-
-/**
- * @brief convert the session's Sat quad and request into an Exposure struct (f2..f5 selectors)
- *
- * @param pSession pointer to active session
- * @param pAcquisition pointer to active acquisition; job, ir and ev options used
- * @param pOut pointer to resulting exposure struct
- * @return int status code
- */
-int sessionDeriveExposure(const struct Session *pSession, const struct Acquisition *pAcquisition,
-                          struct Exposure *pOut);
-
-/**
- * @brief generate a descriptor for the current job using the available data
- *
- * @param pSession pointer to active session
- * @param pAcquisition pointer to active acquisition
- * @param job override for the acquisition's job field; used to build arming descriptor
- * @param pExposure pointer to active exposure struct
- * @param pDescriptorOut pointer to resulting descriptor
- * @return int status code
- */
-int sessionBuildJobDescriptor(const struct Session *pSession, const struct Acquisition *pAcquisition, enum Job job,
-                              const struct Exposure *pExposure, struct Descriptor *pDescriptorOut);
-
-/**
- * @brief identical to @ref sessionBuildJobDescriptor but for a focus base block; div=1, slot=0, focus=0, ir=false,
- *        readPasses =1
- *
- * @param pSession pointer to active session
- * @param job job type override
- * @param pExposure pointer to exposure struct
- * @param pDescriptorOut pointer to resulting descriptor
- * @return int status code
- */
-int sessionBuildFocusDescriptor(const struct Session *pSession, enum Job job, const struct Exposure *pExposure,
-                                struct Descriptor *pDescriptorOut);
-
-/**
- * @brief return fixed exposure fields for focusing a specific carrier
- *
- * @param carrier carrier type to obtain focus fields for
- * @return struct Exposure
- */
-struct Exposure sessionFocusExposureFor(enum Carrier carrier);
-
-/**
- * @brief same as @ref sessionFocusExposureFor but used for the priming pass
- *
- * @param carrier carrier type to obtain focus fields for
- * @return struct Exposure
- */
-struct Exposure sessionFocusOpenExposureFor(enum Carrier carrier);
+const struct ScannerModel *sessionModelOf(const struct Session *pSession);
 
 #endif //! SESSION_INTERNAL_H_

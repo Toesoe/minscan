@@ -30,6 +30,22 @@ enum TransportDirection
     TRANSPORT_DIR_OUT  = 2, ///< host -> device (WRITE, MODE SELECT)
 };
 
+/** @brief how a backend carries SCSI commands */
+enum TransportKind
+{
+    TRANSPORT_KIND_SCSI     = 0, ///< native SCSI/SPTI/scanner-class passthrough
+    TRANSPORT_KIND_USB_BULK = 1, ///< vendor bulk framing over USB
+};
+
+/** @brief transport-neutral device identity (INQUIRY on a SCSI transport) */
+struct TransportInfo
+{
+    enum TransportKind kind;        ///< backend kind
+    char               vendor[9];   ///< trimmed INQUIRY vendor
+    char               product[17]; ///< trimmed INQUIRY product
+    uint8_t            pdt;         ///< SCSI peripheral device type
+};
+
 /** @brief result of one SCSI command */
 struct TransportResult
 {
@@ -45,6 +61,8 @@ struct Transport;
 /** @brief portable backend vtable */
 struct TransportOps
 {
+    enum TransportKind kind; ///< how this backend carries SCSI commands
+
     /** @brief find a supported device when the caller did not name one
      *
      * @param szPath receives a device string accepted by @ref open
@@ -96,6 +114,20 @@ int transportOpen(struct Transport *pTransport, const char *path);
 
 /** @brief device string the handle was opened with (resolved after autodetect) */
 const char *transportPath(const struct Transport *pTransport);
+
+/** @brief SCSI command carrier kind of the backend, without opening a device */
+enum TransportKind transportKind(void);
+
+/**
+ * @brief read transport-neutral device identity
+ *
+ * @param pTransport open transport
+ * @param pInfo receives kind, vendor, product and PDT
+ * @return int status code; MS_ERR_PROTO when INQUIRY is rejected
+ *
+ * @note this is the one place that issues INQUIRY, so model detection never assumes a device path or a USB ID
+ */
+int transportInfo(const struct Transport *pTransport, struct TransportInfo *pInfo);
 
 // CHECK CONDITION is a completed command; inspect status/sense
 /** @brief execute one CDB on an open transport */

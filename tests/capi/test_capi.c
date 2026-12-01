@@ -19,6 +19,8 @@ int main(void)
     CHECK(ms_calibrate(nullptr, nullptr, nullptr, err, sizeof err) == MS_ERR_UNINITIALIZED);
     CHECK(ms_scan(nullptr, nullptr, nullptr, nullptr, err, sizeof err) == MS_ERR_RANGE);
     CHECK(ms_eject(nullptr, err, sizeof err) == MS_ERR_RANGE);
+    CHECK(ms_model_id(nullptr) == -1);
+    CHECK(ms_model_name(nullptr) == nullptr);
 
     ms_cancel(nullptr);
     ms_frame_free(nullptr);

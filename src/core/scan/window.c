@@ -12,66 +12,24 @@
 #include "window.h"
 
 #include "src/core/error.h"
+#include "src/core/model/model.h"
 #include "src/core/wire/descriptor.h"
-#include "src/core/wire/scsi.h"
 
 #include <math.h>
 #include <stddef.h>
 
-// color scans are this many reference rows taller; the 120 color scan cancels it again (see scanResolveWindow)
-#define COLOR_ROW_DELTA  16
-// mono film shifts the frame aim by this many rows, scaled by the row unit factor
-#define MONO_AIM_DELTA   8
-// focus blocks read a fixed 256-column window
-#define FOCUS_WIDTH      256
-
-// fixed focus-request window word and frame aim, per carrier
-#define FOCUS_WINDOW_35  0x113bu
-#define FOCUS_AIM_35     21338u
-#define FOCUS_WINDOW_120 0x0dbbu
-#define FOCUS_AIM_120    19749u
-
-// format window word is GROUP | (STAGE << 8)
-#define GROUP_120        0x43u
-#define GROUP_35         0xf3u
-#define STAGE_120        0x00u
-#define STAGE_35         0x04u
-
-// frame aim base in reference rows; multiplied by the row unit factor
-#define AIM_BASE_120     1272u
-#define AIM_BASE_35_A    1977u
-#define AIM_BASE_35_B    9158u // slot B is slot A plus one 38 mm pitch (7181 rows @4800)
-
-// vendor format-preset table (FUN_10008ab0)
-static const uint16_t codes35mm[] = {SCAN_FORMAT_35MM};
-static const uint16_t codesB680[] = {SCAN_FORMAT_6X8};
-static const uint16_t codesB690[] = {SCAN_FORMAT_6X9, SCAN_FORMAT_6X9_ALT};
-static const uint16_t codesB645[] = {SCAN_FORMAT_6X45};
-static const uint16_t codesB660[] = {SCAN_FORMAT_6X6};
-static const uint16_t codesB670[] = {SCAN_FORMAT_6X7};
-
-static const struct DescriptorFormat formatPresets[] = {
-    {codes35mm, 1, "35mm",       2, 4728, 7008,  4800, 591, 876,  600},
-    {codesB680, 1, "B680",       3, 7128, 9720,  3200, 891, 1215, 400},
-    {codesB690, 2, "B690 (6x9)", 3, 7128, 10560, 3200, 891, 1320, 400},
-    {codesB645, 1, "B645",       3, 7128, 5376,  3200, 891, 672,  400},
-    {codesB660, 1, "B660 (6x6)", 3, 7128, 7128,  3200, 891, 891,  400},
-    {codesB670, 1, "B670 (6x7)", 3, 7128, 8832,  3200, 891, 1104, 400},
-};
-
 /**
  * @brief return the current lens stage's maximum DPI
  *
+ * @param pModel scanner profile; nullptr uses the default model
  * @param carrier carrier (decides lens stage)
- * @return unsigned max DPI for requested stage
+ * @return unsigned max DPI for requested stage, 0 when the carrier is unknown
  */
-unsigned scanStageDPI(enum Carrier carrier)
+unsigned scanStageDPI(const struct ScannerModel *pModel, enum Carrier carrier)
 {
-    if (carrier == SCAN_CARRIER_120)
-    {
-        return PROTO_MAX_DPI_120;
-    }
-    return PROTO_MAX_DPI_35MM;
+    const struct ModelCarrier *pCarrier = scannerModelCarrier(pModel, carrier);
+
+    return (pCarrier != nullptr) ? pCarrier->maxDPI : 0;
 }
 
 /**
@@ -132,60 +90,48 @@ static int shapeFor(const struct DescriptorParameters *pParams, int *pClassOut, 
 /**
  * @brief map a job to a format window word and frame aim short
  *
+ * @param pModel scanner profile
  * @param pParams current set of descriptor params
  * @param pFormatWindowOut mapped format window word
  * @param pFrameAimOut mapped frame aim short
  * @return int status code
  */
-static int formatWindowAndAim(const struct DescriptorParameters *pParams, int class, uint32_t *pFormatWindowOut,
-                              uint16_t *pFrameAimOut)
+static int formatWindowAndAim(const struct ScannerModel *pModel, const struct DescriptorParameters *pParams, int class,
+                              uint32_t *pFormatWindowOut, uint16_t *pFrameAimOut)
 {
     if (!pParams || !pFormatWindowOut || !pFrameAimOut)
     {
         return MS_ERR_RANGE;
     }
 
+    const struct ModelCarrier *pCarrier = scannerModelCarrier(pModel, pParams->carrier);
+
+    if (pCarrier == nullptr)
+    {
+        return MS_ERR_RANGE;
+    }
+
     if (class == 3)
     {
-        switch (pParams->carrier)
-        {
-            case SCAN_CARRIER_35MM:
-            {
-                *pFormatWindowOut = FOCUS_WINDOW_35;
-                *pFrameAimOut     = FOCUS_AIM_35;
-                break;
-            }
-            case SCAN_CARRIER_120:
-            {
-                *pFormatWindowOut = FOCUS_WINDOW_120;
-                *pFrameAimOut     = FOCUS_AIM_120;
-                break;
-            }
-            default:
-                return MS_ERR_RANGE;
-        }
+        *pFormatWindowOut = pCarrier->focusWindow;
+        *pFrameAimOut     = pCarrier->focusAim;
         return MS_OK;
     }
 
-    uint16_t group         = GROUP_120;
-    uint16_t stage         = STAGE_120;
-    uint16_t aimBase       = AIM_BASE_120;
-    int      rowUnitFactor = (pParams->carrier == SCAN_CARRIER_35MM) ? 2 : 3;
+    uint16_t aimBase = pCarrier->aimBaseA;
 
-    if (pParams->carrier == SCAN_CARRIER_35MM)
+    if ((pParams->carrier == SCAN_CARRIER_35MM) && (pParams->slot != 0))
     {
-        group   = GROUP_35;
-        stage   = STAGE_35;
-        aimBase = (pParams->slot == 0 ? AIM_BASE_35_A : AIM_BASE_35_B);
+        aimBase = pCarrier->aimBaseB;
     }
 
     if (pParams->film == SCAN_FILM_MONO)
     {
-        aimBase += MONO_AIM_DELTA;
+        aimBase = (uint16_t)(aimBase + pModel->pLimits->monoAimDelta);
     }
 
-    *pFormatWindowOut = (uint32_t)group | ((uint32_t)stage << 8);
-    *pFrameAimOut     = (uint16_t)(rowUnitFactor * aimBase);
+    *pFormatWindowOut = (uint32_t)pCarrier->formatGroup | ((uint32_t)pCarrier->formatStage << 8);
+    *pFrameAimOut     = (uint16_t)(pCarrier->rowUnitFactor * aimBase);
 
     return MS_OK;
 }
@@ -210,34 +156,45 @@ unsigned scanCoarseDivisor(unsigned div)
     }
 }
 
-const struct DescriptorFormat *scanFormatByCode(uint16_t code)
+const struct DescriptorFormat *scanFormatByCode(const struct ScannerModel *pModel, uint16_t code)
 {
-    for (size_t i = 0; i < sizeof formatPresets / sizeof formatPresets[0]; i++)
+    if (pModel == nullptr)
     {
-        for (unsigned j = 0; j < formatPresets[i].codeCount; j++)
+        pModel = scannerModelDefault();
+    }
+
+    if (pModel == nullptr)
+    {
+        return nullptr;
+    }
+
+    for (unsigned i = 0; i < pModel->formatCount; i++)
+    {
+        const struct DescriptorFormat *pFormat = &pModel->pFormats[i];
+
+        for (unsigned j = 0; j < pFormat->codeCount; j++)
         {
-            if (formatPresets[i].codes[j] == code)
+            if (pFormat->codes[j] == code)
             {
-                return &formatPresets[i];
+                return pFormat;
             }
         }
     }
     return nullptr;
 }
 
-const struct DescriptorFormat *scanDefaultFormatFor(enum Carrier carrier)
+const struct DescriptorFormat *scanDefaultFormatFor(const struct ScannerModel *pModel, enum Carrier carrier)
 {
-    switch (carrier)
+    const struct ModelCarrier *pCarrier = scannerModelCarrier(pModel, carrier);
+
+    if (pCarrier == nullptr)
     {
-        case SCAN_CARRIER_35MM:
-            return scanFormatByCode(1);
-        case SCAN_CARRIER_120:
-            return scanFormatByCode(0x20);
+        return nullptr;
     }
-    return nullptr;
+    return scanFormatByCode(pModel, pCarrier->defaultFormatCode);
 }
 
-int scanDivisorForDPI(enum Carrier carrier, unsigned dpi, unsigned *pDiv)
+int scanDivisorForDPI(const struct ScannerModel *pModel, enum Carrier carrier, unsigned dpi, unsigned *pDiv)
 {
     const struct DescriptorFormat *pFormat;
     unsigned                       div;
@@ -246,7 +203,7 @@ int scanDivisorForDPI(enum Carrier carrier, unsigned dpi, unsigned *pDiv)
     {
         return MS_ERR_RANGE;
     }
-    pFormat = scanDefaultFormatFor(carrier);
+    pFormat = scanDefaultFormatFor(pModel, carrier);
     if (pFormat == nullptr || pFormat->maxDPI % dpi != 0)
     {
         return MS_ERR_RANGE;
@@ -273,16 +230,25 @@ int scanResolveWindow(const struct DescriptorParameters *pParams, struct Window 
         return MS_ERR_RANGE;
     }
 
-    const struct DescriptorFormat *pFormat = (pParams->formatCode != 0) ? scanFormatByCode(pParams->formatCode) :
-                                                                          scanDefaultFormatFor(pParams->carrier);
+    const struct ScannerModel *pModel = (pParams->pModel != nullptr) ? pParams->pModel : scannerModelDefault();
+
+    if (pModel == nullptr)
+    {
+        return MS_ERR_UNSUPPORTED;
+    }
+
+    const struct DescriptorFormat *pFormat = (pParams->formatCode != 0) ?
+                                                 scanFormatByCode(pModel, pParams->formatCode) :
+                                                 scanDefaultFormatFor(pModel, pParams->carrier);
     if (pFormat == nullptr)
     {
         return MS_ERR_RANGE;
     }
 
+    const unsigned stageDPI = scanStageDPI(pModel, pParams->carrier);
+
     // the format row must belong to the configured lens stage
-    if (((pParams->carrier == SCAN_CARRIER_35MM) && (pFormat->maxDPI != PROTO_MAX_DPI_35MM)) ||
-        ((pParams->carrier == SCAN_CARRIER_120) && (pFormat->maxDPI != PROTO_MAX_DPI_120)))
+    if ((stageDPI == 0) || (pFormat->maxDPI != stageDPI))
     {
         return MS_ERR_RANGE;
     }
@@ -303,7 +269,7 @@ int scanResolveWindow(const struct DescriptorParameters *pParams, struct Window 
         return MS_ERR_RANGE;
     }
 
-    const unsigned referenceDPI = scanStageDPI(pParams->carrier);
+    const unsigned referenceDPI = stageDPI;
     const unsigned divisor      = referenceDPI / dpi;
     const double   ratio        = (double)referenceDPI / (double)dpi;
     const uint8_t  remainder    = (uint8_t)((ratio - trunc(ratio)) * 256.0);
@@ -311,7 +277,7 @@ int scanResolveWindow(const struct DescriptorParameters *pParams, struct Window 
     uint32_t formatWindow = 0;
     uint16_t frameAim     = 0;
 
-    rc = formatWindowAndAim(pParams, class, &formatWindow, &frameAim);
+    rc = formatWindowAndAim(pModel, pParams, class, &formatWindow, &frameAim);
     if (rc != MS_OK)
     {
         return rc;
@@ -326,7 +292,7 @@ int scanResolveWindow(const struct DescriptorParameters *pParams, struct Window 
 
     if (class == 3)
     {
-        width = FOCUS_WIDTH;
+        width = pModel->pLimits->focusWidth;
     }
     else if (pParams->job != SCAN_JOB_ARM)
     {
@@ -334,12 +300,12 @@ int scanResolveWindow(const struct DescriptorParameters *pParams, struct Window 
 
         if (color)
         {
-            rows += COLOR_ROW_DELTA;
+            rows += pModel->pLimits->colorRowDelta;
         }
         if ((pParams->carrier == SCAN_CARRIER_120) && color && (pParams->job == SCAN_JOB_SCAN))
         {
             // the captured 6x9 color scan is 16 ref-px shorter; the delta above cancels it
-            rows -= COLOR_ROW_DELTA;
+            rows -= pModel->pLimits->colorRowDelta;
         }
 
         scaledRows = (uint16_t)((unsigned)pFormat->rowUnitFactor * (unsigned)rows);

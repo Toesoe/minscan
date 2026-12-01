@@ -17,8 +17,9 @@
 /** @brief carrier/lens family */
 enum Carrier
 {
-    SCAN_CARRIER_35MM = 0, ///< 35 mm 6-frame strip carrier; 4800 dpi stage
-    SCAN_CARRIER_120  = 1, ///< 120/6x carrier; 3200 dpi stage
+    SCAN_CARRIER_35MM  = 0, ///< 35 mm 6-frame strip carrier; 4800 dpi stage
+    SCAN_CARRIER_120   = 1, ///< 120/6x carrier; 3200 dpi stage
+    SCAN_CARRIER_COUNT = 2, ///< number of carrier families
 };
 
 /** @brief host-side film identity */
@@ -39,18 +40,21 @@ enum Job
     SCAN_JOB_FOCUS_OPEN = 4, ///< low-exposure focus opener
 };
 
+struct ScannerModel;
+
 /** @brief inputs used to build one descriptor */
 struct DescriptorParameters
 {
-    enum Carrier  carrier;    ///< carrier/lens family
-    enum Job      job;        ///< operation to perform
-    enum FilmType film;       ///< host-side film identity
-    uint16_t      formatCode; ///< vendor format code; 0 = default for @ref Carrier
-    unsigned      div;        ///< resolution divisor: 1, 2, 4, 8, 16
-    unsigned      slot;       ///< 35 mm only: 0 = A, 1 = B in the 2-frame group
-    int16_t       focus;      ///< focus step word (+0x30), clamped to [-250, 250]
-    int           ir;         ///< request the IR on descriptor
-    unsigned      readPasses; ///< 0 = default 1; 3/5 focus-only; 10 focus-open-only
+    const struct ScannerModel *pModel;     ///< scanner profile; nullptr falls back to the default model
+    enum Carrier               carrier;    ///< carrier/lens family
+    enum Job                   job;        ///< operation to perform
+    enum FilmType              film;       ///< host-side film identity
+    uint16_t                   formatCode; ///< vendor format code; 0 = default for @ref Carrier
+    unsigned                   div;        ///< resolution divisor: 1, 2, 4, 8, 16
+    unsigned                   slot;       ///< 35 mm only: 0 = A, 1 = B in the 2-frame group
+    int16_t                    focus;      ///< focus step word (+0x30), clamped to [-250, 250]
+    int                        ir;         ///< request the IR on descriptor
+    unsigned                   readPasses; ///< 0 = default 1; 3/5 focus-only; 10 focus-open-only
 
     const struct Exposure *pExp; ///< f2..f5 from exposureFromSat; never a raw Sat
 };

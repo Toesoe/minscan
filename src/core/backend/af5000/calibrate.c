@@ -1,25 +1,25 @@
 /**
  * @file calibrate.c
- * @author your name (you@domain.com)
- * @brief
+ * @author Toesoe
+ * @brief AF-5000 calibration ladder, cache policy and base-bank read
  * @version 0.1
- * @date 18-11-2026
+ * @date 2026-12-01
  *
  * @copyright Copyright (c) 2026
- *
  */
 
-#include "calibration_cache.h"
 #include "internal.h"
+
 #include "src/core/error.h"
-#include "src/core/image/image.h"
 #include "src/core/log.h"
+#include "src/core/session/calibration_cache.h"
+#include "src/core/wire/scsi.h"
 #include "src/platform/time.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-int sessionCalibrate(struct Session *pSession)
+int af5000Calibrate(struct Session *pSession)
 {
     uint8_t buf[8];
 
@@ -28,14 +28,22 @@ int sessionCalibrate(struct Session *pSession)
         return MS_ERR_RANGE;
     }
 
+    const struct ScannerModel     *pModel = sessionModelOf(pSession);
+    const struct ModelCalibration *pCal   = (pModel != nullptr) ? pModel->pCalibration : nullptr;
+
+    if (pCal == nullptr)
+    {
+        return MS_ERR_UNSUPPORTED;
+    }
+
     // the vendor ladder depends on the carrier: 03->04->05 on 120, 06->07->08 on 35 mm. it must be stepped, TUR after
     // each state; sending them back-to-back leaves the device mid-move and the next state is lost
     pSession->isCalibrated = false;
 
-    const uint8_t first = (pSession->carrier.type == SCAN_CARRIER_35MM) ? 0x06 : 0x03;
+    const uint8_t first = (pSession->carrier.type == SCAN_CARRIER_35MM) ? pCal->ladderFirst35 : pCal->ladderFirst120;
     int           step  = 0;
 
-    for (uint8_t state = first; state < (uint8_t)(first + 3u); state++)
+    for (uint8_t state = first; state < (uint8_t)(first + pCal->ladderSteps); state++)
     {
         if (sessionCancelRequested(pSession))
         {
@@ -68,13 +76,13 @@ int sessionCalibrate(struct Session *pSession)
 
         if (pSession->pProgress != nullptr)
         {
-            pSession->pProgress(pSession->pProgressCtx, SESSION_PHASE_CALIBRATE, step, 3);
+            pSession->pProgress(pSession->pProgressCtx, SESSION_PHASE_CALIBRATE, step, (int)pCal->ladderSteps);
         }
     }
 
     // the device re-measures its exposure parameters during calibration; the
     // vendor reads SatExpTime after the sweep, before building the descriptor
-    int rc = sessionReadSatExpTime(pSession);
+    int rc = af5000ReadExposure(pSession);
 
     if (rc == MS_OK)
     {
@@ -87,22 +95,31 @@ int sessionCalibrate(struct Session *pSession)
     return rc;
 }
 
-int sessionEnsureCalibrated(struct Session *pSession)
+int af5000EnsureCalibrated(struct Session *pSession)
 {
     if ((pSession == nullptr) || (pSession->pTransport == nullptr))
     {
         return MS_ERR_RANGE;
     }
 
-    const char *szDevice = transportPath(pSession->pTransport);
-    uint8_t     buf[SESSION_PAGE28_READ_LEN];
-    uint16_t    status   = 0xffffu;
-    bool        statusOk = false;
+    const struct ScannerModel     *pModel = sessionModelOf(pSession);
+    const struct ModelCalibration *pCal   = (pModel != nullptr) ? pModel->pCalibration : nullptr;
 
-    if ((sessionModeSense(pSession, PROTO_PAGE_JOB, (uint8_t)SESSION_PAGE28_READ_LEN, buf, sizeof buf) == MS_OK) &&
-        (protoPage28Parse(buf, SESSION_PAGE28_READ_LEN, &pSession->page28) == MS_OK))
+    if ((pCal == nullptr) || !pCal->pageStatus)
     {
-        status   = pSession->page28.status;
+        return af5000Calibrate(pSession);
+    }
+
+    struct Af5000State *pState = af5000State(pSession);
+    const char         *szDevice = transportPath(pSession->pTransport);
+    uint8_t             buf[AF5000_PAGE28_READ_LEN];
+    uint16_t            status   = 0xffffu;
+    bool                statusOk = false;
+
+    if ((sessionModeSense(pSession, PROTO_PAGE_JOB, (uint8_t)AF5000_PAGE28_READ_LEN, buf, sizeof buf) == MS_OK) &&
+        (protoPage28Parse(buf, AF5000_PAGE28_READ_LEN, &pState->page28) == MS_OK))
+    {
+        status   = pState->page28.status;
         statusOk = true;
     }
 
@@ -134,10 +151,10 @@ int sessionEnsureCalibrated(struct Session *pSession)
         return MS_OK;
     }
 
-    return sessionCalibrate(pSession);
+    return af5000Calibrate(pSession);
 }
 
-int sessionReadBase(struct Session *pSession, unsigned div, uint16_t **ppBase, int *pCols)
+int af5000ReadBase(struct Session *pSession, unsigned div, uint16_t **ppBase, int *pCols)
 {
     if ((pSession == nullptr) || (pSession->pTransport == nullptr) || (ppBase == nullptr) || (pCols == nullptr) ||
         (div == 0))
@@ -148,10 +165,17 @@ int sessionReadBase(struct Session *pSession, unsigned div, uint16_t **ppBase, i
     *ppBase = nullptr;
     *pCols  = 0;
 
-    const bool     is35mm  = (pSession->carrier.type == SCAN_CARRIER_35MM);
-    const int      srcCols = is35mm ? IMAGE_MAX_COLS_35 : IMAGE_MAX_COLS_120;
-    const uint16_t word    = is35mm ? (uint16_t)PROTO_WORD_INIT_BANK0 : (uint16_t)PROTO_WORD_INIT_BANK1;
-    const size_t   srcLen  = (size_t)srcCols * 4u * sizeof(uint16_t);
+    const struct ScannerModel *pModel = sessionModelOf(pSession);
+    const bool                 is35mm = (pSession->carrier.type == SCAN_CARRIER_35MM);
+    const int                  srcCols =
+        (pModel != nullptr) ? (int)pModel->pLimits->maxCols[is35mm ? SCAN_CARRIER_35MM : SCAN_CARRIER_120] : 0;
+    const uint16_t word   = is35mm ? (uint16_t)PROTO_WORD_INIT_BANK0 : (uint16_t)PROTO_WORD_INIT_BANK1;
+    const size_t   srcLen = (size_t)srcCols * 4u * sizeof(uint16_t);
+
+    if (srcCols <= 0)
+    {
+        return MS_ERR_UNSUPPORTED;
+    }
 
     // read the full-width bank straight into the buffer the caller will own
     uint16_t *pBase = malloc(srcLen);

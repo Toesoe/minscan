@@ -55,6 +55,8 @@ int ms_frame_geometry(const MsSession *, int *, int *, int *, size_t *);
 const unsigned short *ms_frame_plane(const MsSession *, int);
 void ms_frame_free(MsSession *);
 int ms_eject(MsSession *, char *, size_t);
+int ms_model_id(const MsSession *);
+const char *ms_model_name(const MsSession *);
 """
 
 _INSTALL_HINT = (
@@ -411,6 +413,19 @@ class Session:
     def cancel(self) -> None:
         if not self._closed:
             self._lib.ms_cancel(self._session)
+
+    @property
+    def model_id(self) -> int:
+        """Stable model key, or -1 before :meth:`configure`."""
+        self._check_open()
+        return int(self._lib.ms_model_id(self._session))
+
+    @property
+    def model_name(self) -> str | None:
+        """Display name of the detected scanner, or None before :meth:`configure`."""
+        self._check_open()
+        name = self._lib.ms_model_name(self._session)
+        return None if name == self._ffi.NULL else self._ffi.string(name).decode()
 
     def eject(self) -> bool:
         self._check_open()

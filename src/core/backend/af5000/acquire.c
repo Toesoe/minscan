@@ -1,15 +1,15 @@
 /**
  * @file acquire.c
- * @author your name (you@domain.com)
- * @brief job runner: validate request, arm, write descriptor, stream rows, park
+ * @author Toesoe
+ * @brief AF-5000 job runner: validate request, arm, write descriptor, stream rows, park
  * @version 0.1
- * @date 18-11-2026
+ * @date 2026-12-01
  *
  * @copyright Copyright (c) 2026
- *
  */
 
 #include "internal.h"
+
 #include "src/core/error.h"
 #include "src/core/image/image.h"
 #include "src/core/log.h"
@@ -310,7 +310,7 @@ static int validateAcquisition(const struct Session *pSession, const struct Acqu
         return MS_ERR_RANGE;
     }
 
-    if (sessionMaxFrameGroup(pSession->carrier.type, &maxGroup) != MS_OK)
+    if (scannerModelMaxFrameGroup(pSession->pModel, pSession->carrier.type, &maxGroup) != MS_OK)
     {
         return MS_ERR_RANGE;
     }
@@ -359,7 +359,7 @@ static int acquireError(const char *szStep, int rc)
     return rc;
 }
 
-int sessionAcquire(struct Session *pSession, const struct Acquisition *pAcquisition, struct Frame *pFrame)
+int af5000Acquire(struct Session *pSession, const struct Acquisition *pAcquisition, struct Frame *pFrame)
 {
     struct Descriptor jobDescriptor;
     struct Descriptor armDescriptor;
@@ -397,9 +397,9 @@ int sessionAcquire(struct Session *pSession, const struct Acquisition *pAcquisit
         return acquireError("calibrate", rc);
     }
 
-    if (sessionSatIsZero(sessionSatFor(pSession, pSession->carrier.type)))
+    if (af5000SatIsZero(af5000SatFor(pSession, pSession->carrier.type)))
     {
-        rc = sessionReadSatExpTime(pSession);
+        rc = af5000ReadExposure(pSession);
         if (rc != MS_OK)
         {
             return acquireError("read Sat", rc);
@@ -409,7 +409,7 @@ int sessionAcquire(struct Session *pSession, const struct Acquisition *pAcquisit
     // derive exposure before moving anything; bad Sat/EV must fail early
     struct Exposure exposure;
 
-    rc = sessionDeriveExposure(pSession, pAcquisition, &exposure);
+    rc = af5000DeriveExposure(pSession, pAcquisition, &exposure);
     if (rc != MS_OK)
     {
         return acquireError("derive exposure", rc);
@@ -426,7 +426,7 @@ int sessionAcquire(struct Session *pSession, const struct Acquisition *pAcquisit
     }
 
     // build after the frame write so the descriptor sees the final state
-    rc = sessionBuildJobDescriptor(pSession, pAcquisition, pAcquisition->job, &exposure, &jobDescriptor);
+    rc = af5000BuildJobDescriptor(pSession, pAcquisition, pAcquisition->job, &exposure, &jobDescriptor);
     if (rc != MS_OK)
     {
         sessionQuiesceUnlessTimeout(pSession, rc);
@@ -434,7 +434,7 @@ int sessionAcquire(struct Session *pSession, const struct Acquisition *pAcquisit
     }
     if (pAcquisition->job == SCAN_JOB_SCAN)
     {
-        rc = sessionBuildJobDescriptor(pSession, pAcquisition, SCAN_JOB_ARM, &exposure, &armDescriptor);
+        rc = af5000BuildJobDescriptor(pSession, pAcquisition, SCAN_JOB_ARM, &exposure, &armDescriptor);
         if (rc != MS_OK)
         {
             sessionQuiesceUnlessTimeout(pSession, rc);

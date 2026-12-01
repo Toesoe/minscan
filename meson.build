@@ -51,14 +51,18 @@ core_common_src = files(
     'src/core/scan/window.c',
     'src/core/scan/ladder.c',
     'src/core/scan/job.c',
-    'src/core/session/acquire.c',
-    'src/core/session/calibrate.c',
     'src/core/session/calibration_cache.c',
-    'src/core/session/exposure.c',
-    'src/core/session/focus.c',
     'src/core/session/io.c',
-    'src/core/session/probe.c',
-    'src/core/session/stage.c',
+    'src/core/session/session.c',
+    'src/core/model/model.c',
+    'src/core/backend/af5000/acquire.c',
+    'src/core/backend/af5000/calibrate.c',
+    'src/core/backend/af5000/exposure.c',
+    'src/core/backend/af5000/focus.c',
+    'src/core/backend/af5000/lifecycle.c',
+    'src/core/backend/af5000/probe.c',
+    'src/core/backend/af5000/profile.c',
+    'src/core/backend/af5000/stage.c',
 )
 core_src = core_common_src + files('src/core/image/tiff.c')
 
@@ -169,6 +173,11 @@ if get_option('build_tests')
     test_src = files('tests/' + path + '.c')
     test_deps = [m_dep]
     if path == 'session/test_session_guard'
+      test_src += transport_src
+      test_deps += transport_deps
+    endif
+    if (path == 'wire/test_descriptor') or (path == 'scan/test_descriptor_build')
+      # window.c reaches the model registry, which issues INQUIRY for detection
       test_src += transport_src
       test_deps += transport_deps
     endif
