@@ -153,6 +153,7 @@ if get_option('build_cli')
     include_directories: inc,
     dependencies: [argtable3_dep, libtiff_dep, m_dep] + transport_deps,
     link_with: [core, platform],
+    c_args: ['-DMINSCAN_VERSION="' + meson.project_version() + '"'],
     install: true,
   )
 endif

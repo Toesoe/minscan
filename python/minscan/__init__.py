@@ -47,4 +47,13 @@ __all__ = [
     "probe",
 ]
 
-__version__ = "0.1.2"
+__version__ = "0.0.0"
+
+try:
+    from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+    from importlib.metadata import version as _package_version
+
+    __version__ = _package_version("minscan")
+except _PackageNotFoundError:
+    # a plain source checkout is not an installed distribution; keep a harmless fallback
+    __version__ = "0.0.0"

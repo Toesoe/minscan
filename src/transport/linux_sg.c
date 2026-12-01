@@ -67,7 +67,12 @@ static int readSysfsText(const char *szDir, const char *szName, char *szOut, siz
     char  szPath[PATH_MAX];
     FILE *pFile;
 
-    snprintf(szPath, sizeof szPath, "%s/%s", szDir, szName);
+    const int written = snprintf(szPath, sizeof szPath, "%s/%s", szDir, szName);
+
+    if ((written < 0) || ((size_t)written >= sizeof szPath))
+    {
+        return MS_ERR_RANGE;
+    }
 
     pFile = fopen(szPath, "r");
     if (pFile == nullptr)
