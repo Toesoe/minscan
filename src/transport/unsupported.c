@@ -2,6 +2,14 @@
 #include "src/core/log.h"
 #include "transport.h"
 
+static int unsupported_enumerate(TransportEnumFn pFn, void *pCtx)
+{
+    (void)pFn;
+    (void)pCtx;
+    minscanLog(MS_LOG_ERROR, "no SCSI transport backend for this platform yet");
+    return MS_ERR_UNSUPPORTED;
+}
+
 static int unsupported_open(struct Transport *pTransport, const char *path)
 {
     (void)pTransport;
@@ -31,10 +39,11 @@ static void unsupported_close(struct Transport *pTransport)
 }
 
 static const struct TransportOps unsupported_ops = {
-    .kind  = TRANSPORT_KIND_SCSI,
-    .open  = unsupported_open,
-    .exec  = unsupported_exec,
-    .close = unsupported_close,
+    .kind      = TRANSPORT_KIND_SCSI,
+    .enumerate = unsupported_enumerate,
+    .open      = unsupported_open,
+    .exec      = unsupported_exec,
+    .close     = unsupported_close,
 };
 
 const struct TransportOps *transportGetOps(void)

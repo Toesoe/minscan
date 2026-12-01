@@ -64,6 +64,20 @@ typedef struct MsRequest
 /** @brief progress callback: phase, done, total */
 typedef void (*MsProgressFn)(void *ctx, int phase, int done, int total);
 
+/** @brief device visitor for @ref ms_enumerate
+ *
+ * @p device is the string @ref ms_open accepts, @p modelId is the stable
+ * scanner-model key and @p modelName is its display name
+ */
+typedef void (*MsDeviceFn)(void *ctx, const char *device, int modelId, const char *modelName);
+
+/** @brief report every attached supported scanner
+ *
+ * @p fn is called once per device in inventory order; it may be nullptr to
+ * only count
+ */
+int ms_enumerate(MsDeviceFn fn, void *ctx, char *err, size_t errlen);
+
 /** @brief probe a device without keeping it open (enumeration)
  *
  * @p device may be nullptr or empty to autodetect a supported scanner.
@@ -75,13 +89,15 @@ int ms_probe(const char *device, int *media, char *err, size_t errlen);
 /** @brief autodetect a supported scanner without opening it
  *
  * @p device receives the device string and @p deviceLen is its size. Returns
- * MS_ERR_NOT_FOUND when nothing is attached.
+ * MS_ERR_NOT_FOUND when nothing is attached and MS_ERR_RANGE when more than
+ * one supported scanner is attached; use @ref ms_enumerate to list them.
  */
 int ms_detect(char *device, size_t deviceLen, char *err, size_t errlen);
 
 /** @brief open the transport; configure before scanning
  *
- * @p device may be nullptr or empty to autodetect a supported scanner.
+ * @p device may be nullptr or empty to autodetect a supported scanner, which
+ * fails when more than one is attached.
  */
 MsSession *ms_open(const char *device, char *err, size_t errlen);
 

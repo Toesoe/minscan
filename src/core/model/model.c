@@ -15,9 +15,11 @@
 
 #include "src/core/backend/af5000/af5000.h"
 #include "src/core/error.h"
+#include "src/core/log.h"
 #include "src/transport/transport.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 static const struct ScannerModel *const scannerModels[] = {
@@ -131,6 +133,113 @@ const struct ScannerModel *scannerModelDetect(const struct Transport *pTransport
         return pModel;
     }
     return nullptr;
+}
+
+struct ModelWalk
+{
+    ScannerModelVisitor pVisitor;
+    void               *pCtx;
+};
+
+static int modelWalkCandidate(const char *szPath, void *pCtx)
+{
+    struct ModelWalk *pWalk = pCtx;
+    struct Transport  transport;
+
+    if (transportOpen(&transport, szPath) != MS_OK)
+    {
+        return 0; // gone, busy or not ours: keep walking
+    }
+
+    const struct ScannerModel *pModel = scannerModelDetect(&transport);
+    int                        stop   = 0;
+
+    if (pModel != nullptr)
+    {
+        minscanLog(MS_LOG_DEBUG, "detect: %s is %s", szPath, scannerModelName(pModel->id));
+
+        if (pWalk->pVisitor != nullptr)
+        {
+            stop = (pWalk->pVisitor(szPath, pModel, pWalk->pCtx) != 0);
+        }
+    }
+
+    transportClose(&transport);
+    return stop;
+}
+
+int scannerModelEnumerate(ScannerModelVisitor pVisitor, void *pCtx)
+{
+    struct ModelWalk walk = {.pVisitor = pVisitor, .pCtx = pCtx};
+    const int        rc   = transportEnumerate(modelWalkCandidate, &walk);
+
+    // no inventory and no backend both mean "nothing attached", not a failure to enumerate
+    if ((rc == MS_ERR_NOT_FOUND) || (rc == MS_ERR_UNSUPPORTED))
+    {
+        return MS_OK;
+    }
+
+    return rc;
+}
+
+struct ModelFind
+{
+    char                      *szPath;
+    size_t                     pathLen;
+    const struct ScannerModel *pModel;
+    int                        count;
+};
+
+static int modelFindVisitor(const char *szPath, const struct ScannerModel *pModel, void *pCtx)
+{
+    struct ModelFind *pFind = pCtx;
+
+    pFind->count++;
+
+    if (pFind->count == 1)
+    {
+        snprintf(pFind->szPath, pFind->pathLen, "%s", szPath);
+        pFind->pModel = pModel;
+    }
+
+    return 0; // keep walking so a second scanner is reported, not silently ignored
+}
+
+int scannerModelFind(char *szPath, size_t pathLen, const struct ScannerModel **ppModel)
+{
+    if ((szPath == nullptr) || (pathLen == 0))
+    {
+        return MS_ERR_RANGE;
+    }
+
+    struct ModelFind find = {.szPath = szPath, .pathLen = pathLen, .pModel = nullptr, .count = 0};
+
+    const int rc = scannerModelEnumerate(modelFindVisitor, &find);
+
+    if (rc != MS_OK)
+    {
+        return rc;
+    }
+
+    if (find.count == 0)
+    {
+        minscanLog(MS_LOG_ERROR, "detect: no supported scanner found");
+        return MS_ERR_NOT_FOUND;
+    }
+
+    if (find.count > 1)
+    {
+        minscanLog(MS_LOG_ERROR, "detect: %d supported scanners; pass a device explicitly", find.count);
+        return MS_ERR_RANGE;
+    }
+
+    if (ppModel != nullptr)
+    {
+        *ppModel = find.pModel;
+    }
+
+    minscanLog(MS_LOG_INFO, "detect: %s (%s)", szPath, scannerModelName(find.pModel->id));
+    return MS_OK;
 }
 
 const struct ModelCarrier *scannerModelCarrier(const struct ScannerModel *pModel, enum Carrier family)

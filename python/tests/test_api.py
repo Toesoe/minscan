@@ -54,7 +54,7 @@ def test_devices_does_not_probe_by_default(monkeypatch) -> None:
         called = True
         return _api.Media.FORMAT_120
 
-    monkeypatch.setattr(_api, "detect", lambda: "/dev/sg9")
+    monkeypatch.setattr(_api, "_device_paths", lambda: ["/dev/sg9"])
     monkeypatch.setattr(_api, "probe", _probe)
 
     assert _api.devices() == [("/dev/sg9", None)]
@@ -62,6 +62,15 @@ def test_devices_does_not_probe_by_default(monkeypatch) -> None:
     assert _api.devices(probe_media=True) == [
         ("/dev/sg9", _api.Media.FORMAT_120)]
     assert called is True
+
+
+def test_devices_returns_every_attached_scanner(monkeypatch) -> None:
+    from minscan import _api
+
+    monkeypatch.setattr(
+        _api, "_device_paths", lambda: ["/dev/sg2", "/dev/sg5"])
+
+    assert _api.devices() == [("/dev/sg2", None), ("/dev/sg5", None)]
 
 
 def _struct_fields(text: str, name: str) -> list[str]:

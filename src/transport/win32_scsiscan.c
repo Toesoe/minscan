@@ -23,7 +23,6 @@
 #include "src/core/log.h"
 #include "src/transport/transport.h"
 
-#include <ctype.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -42,9 +41,7 @@
 
 #define WIN32_SCSI_GOOD            0x00
 #define WIN32_SCSI_CHECK_CONDITION 0x02
-#define WIN32_PDT_SCANNER          6
 #define WIN32_SCANNER_MAX          32
-#define WIN32_INQUIRY_LEN          36u
 
 // GUID_DEVINTERFACE_IMAGE, also the Image setup class
 static const GUID guidDevInterfaceImage = {
@@ -54,19 +51,6 @@ static const GUID guidDevInterfaceImage = {
 struct win32_scsiscan
 {
     HANDLE hDevice;
-};
-
-struct win32_inquiry
-{
-    char vendor[9];
-    char product[17];
-    int  pdt;
-};
-
-struct win32_best
-{
-    char path[TRANSPORT_PATH_MAX];
-    int  score;
 };
 
 static int win32MapError(DWORD err)
@@ -100,45 +84,6 @@ static int win32MapError(DWORD err)
     }
 }
 
-static int win32CaseCmp(const char *szA, const char *szB)
-{
-    while ((*szA != '\0') && (*szB != '\0'))
-    {
-        const int ca = toupper((unsigned char)*szA++);
-        const int cb = toupper((unsigned char)*szB++);
-
-        if (ca != cb)
-        {
-            return ca - cb;
-        }
-    }
-    return (unsigned char)*szA - (unsigned char)*szB;
-}
-
-static void win32TrimField(char *szOut, size_t outLen, const UCHAR *pSrc, size_t srcLen)
-{
-    size_t begin = 0;
-    size_t end   = srcLen;
-
-    while ((begin < end) && (pSrc[begin] == ' '))
-    {
-        begin++;
-    }
-    while ((end > begin) && (pSrc[end - 1] == ' '))
-    {
-        end--;
-    }
-
-    size_t n = end - begin;
-
-    if (n >= outLen)
-    {
-        n = outLen - 1;
-    }
-    memcpy(szOut, pSrc + begin, n);
-    szOut[n] = '\0';
-}
-
 static void win32SetTimeout(HANDLE hDevice, unsigned timeoutMs)
 {
     ULONG timeoutSec = (timeoutMs + 999u) / 1000u;
@@ -154,175 +99,15 @@ static void win32SetTimeout(HANDLE hDevice, unsigned timeoutMs)
                           NULL);
 }
 
-static int win32Inquiry(HANDLE hDevice, UCHAR *pInquiry, size_t inquiryLen)
-{
-    UCHAR        srbStatus                  = 0;
-    UCHAR        sense[TRANSPORT_SENSE_MAX] = {0};
-    SCSISCAN_CMD cmd;
-    DWORD        bytes = 0;
-
-    memset(&cmd, 0, sizeof cmd);
-    cmd.Size           = (ULONG)sizeof cmd;
-    cmd.SrbFlags       = SRB_FLAGS_DATA_IN;
-    cmd.CdbLength      = 6;
-    cmd.SenseLength    = (UCHAR)sizeof sense;
-    cmd.TransferLength = (ULONG)inquiryLen;
-    cmd.Cdb[0]         = 0x12; // INQUIRY
-    cmd.Cdb[4]         = (UCHAR)inquiryLen;
-    cmd.pSrbStatus     = &srbStatus;
-    cmd.pSenseBuffer   = sense;
-
-    if (!DeviceIoControl(hDevice, IOCTL_SCSISCAN_CMD, &cmd, (DWORD)sizeof cmd, pInquiry, (DWORD)inquiryLen, &bytes,
-                         NULL))
-    {
-        return MS_ERR_IO;
-    }
-    if (SRB_STATUS(srbStatus) != SRB_STATUS_SUCCESS)
-    {
-        return MS_ERR_PROTO;
-    }
-    return MS_OK;
-}
-
-static void win32LogDeviceInfo(HANDLE hDevice)
-{
-    SCSISCAN_INFO info;
-    DWORD         bytes = 0;
-
-    memset(&info, 0, sizeof info);
-    info.Size = (ULONG)sizeof info;
-
-    if (DeviceIoControl(hDevice, IOCTL_SCSISCAN_GET_INFO, NULL, 0, &info, (DWORD)sizeof info, &bytes, NULL))
-    {
-        info.AdapterName[(sizeof info.AdapterName) - 1] = '\0';
-        minscanLog(MS_LOG_INFO, "detect: adapter='%s' path=%u target=%u lun=%u", (const char *)info.AdapterName,
-                   (unsigned)info.PathId, (unsigned)info.TargetId, (unsigned)info.Lun);
-    }
-}
-
-static int win32ProbePath(const char *szPath, struct win32_inquiry *pOut)
-{
-    HANDLE hDevice = CreateFileA(szPath, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-
-    if (hDevice == INVALID_HANDLE_VALUE)
-    {
-        const DWORD err = GetLastError();
-
-        if ((err != ERROR_FILE_NOT_FOUND) && (err != ERROR_PATH_NOT_FOUND))
-        {
-            minscanLog(MS_LOG_INFO, "detect: %s: error %lu", szPath, (unsigned long)err);
-        }
-        return MS_ERR_IO;
-    }
-
-    win32LogDeviceInfo(hDevice);
-
-    UCHAR     inq[WIN32_INQUIRY_LEN] = {0};
-    const int rc                     = win32Inquiry(hDevice, inq, sizeof inq);
-
-    CloseHandle(hDevice);
-
-    if (rc != MS_OK)
-    {
-        minscanLog(MS_LOG_INFO, "detect: %s: inquiry: %s", szPath, errToString(rc));
-        return rc;
-    }
-
-    pOut->pdt = (int)(inq[0] & 0x1fu);
-    win32TrimField(pOut->vendor, sizeof pOut->vendor, inq + 8, 8);
-    win32TrimField(pOut->product, sizeof pOut->product, inq + 16, 16);
-    return MS_OK;
-}
-
-static int win32Score(const struct win32_inquiry *pInquiry)
-{
-    if (pInquiry->pdt != WIN32_PDT_SCANNER)
-    {
-        return 0;
-    }
-    if (win32CaseCmp(pInquiry->vendor, "MINOLTA") != 0)
-    {
-        return 0;
-    }
-
-    char upper[17];
-
-    for (size_t i = 0; i < (sizeof upper) - 1; i++)
-    {
-        upper[i] = (char)toupper((unsigned char)pInquiry->product[i]);
-
-        if (pInquiry->product[i] == '\0')
-        {
-            break;
-        }
-    }
-    upper[(sizeof upper) - 1] = '\0';
-
-    if ((strstr(upper, "2887") != NULL) || (strstr(upper, "SCAN MULTI") != NULL))
-    {
-        return 2;
-    }
-    return 1;
-}
-
-static void win32Consider(const char *szPath, struct win32_best *pBest, int *pCount)
-{
-    struct win32_inquiry inq;
-
-    if (win32ProbePath(szPath, &inq) != MS_OK)
-    {
-        return;
-    }
-
-    minscanLog(MS_LOG_INFO, "detect: %s vendor='%s' product='%s' pdt=%d", szPath, inq.vendor, inq.product, inq.pdt);
-
-    const int score = win32Score(&inq);
-
-    if (score == 0)
-    {
-        return;
-    }
-
-    if (score > pBest->score)
-    {
-        pBest->score = score;
-        *pCount      = 1;
-        snprintf(pBest->path, sizeof pBest->path, "%s", szPath);
-    }
-    else if (score == pBest->score)
-    {
-        (*pCount)++;
-    }
-}
-
-static int win32Result(const struct win32_best *pBest, int count, char *szPath, size_t pathLen)
-{
-    if (pBest->score == 0)
-    {
-        return MS_ERR_NOT_FOUND;
-    }
-    if (count > 1)
-    {
-        minscanLog(MS_LOG_ERROR, "detect: %d matching scanners; pass --device", count);
-        return MS_ERR_RANGE;
-    }
-
-    snprintf(szPath, pathLen, "%s", pBest->path);
-    minscanLog(MS_LOG_INFO, "detect: %s", pBest->path);
-    return MS_OK;
-}
-
 /**
- * @brief find the Minolta scanner through the Image device interfaces
+ * @brief list every Image-class interface and the legacy scanner port names
  *
- * The still-image class exposes a device interface path that CreateFile accepts; the port name is not
- * necessarily \\.\ScannerN. Enumerate those first, then fall back to the known scanner port names.
+ * The backend yields candidates only; the model registry performs the INQUIRY match, so no vendor or model is
+ * hardcoded here. SetupDi is authoritative when it lists anything; the legacy names are a fallback for old drivers.
  */
-static int win32Detect(char *szPath, size_t pathLen)
+static int win32Enumerate(TransportEnumFn pFn, void *pCtx)
 {
-    struct win32_best best  = {0};
-    int               count = 0;
-
+    bool yielded = false;
     HDEVINFO hDevInfo = SetupDiGetClassDevsA(&guidDevInterfaceImage, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
 
     if (hDevInfo != INVALID_HANDLE_VALUE)
@@ -358,7 +143,14 @@ static int win32Detect(char *szPath, size_t pathLen)
 
             if (SetupDiGetDeviceInterfaceDetailA(hDevInfo, &did, pDetail, needed, NULL, NULL))
             {
-                win32Consider(pDetail->DevicePath, &best, &count);
+                yielded = true;
+
+                if (pFn(pDetail->DevicePath, pCtx) != 0)
+                {
+                    free(pDetail);
+                    SetupDiDestroyDeviceInfoList(hDevInfo);
+                    return MS_OK;
+                }
             }
 
             free(pDetail);
@@ -367,50 +159,34 @@ static int win32Detect(char *szPath, size_t pathLen)
         SetupDiDestroyDeviceInfoList(hDevInfo);
     }
 
-    int rc = win32Result(&best, count, szPath, pathLen);
-
-    if (rc != MS_ERR_NOT_FOUND)
+    if (yielded)
     {
-        return rc;
+        return MS_OK;
     }
 
     static const char *const known[] = {"\\\\.\\scanner", "\\\\.\\sbp2scan", "\\\\.\\usbscan"};
 
-    memset(&best, 0, sizeof best);
-    count = 0;
-
     for (size_t i = 0; i < (sizeof known / sizeof known[0]); i++)
     {
-        win32Consider(known[i], &best, &count);
+        if (pFn(known[i], pCtx) != 0)
+        {
+            return MS_OK;
+        }
     }
-
-    rc = win32Result(&best, count, szPath, pathLen);
-
-    if (rc != MS_ERR_NOT_FOUND)
-    {
-        return rc;
-    }
-
-    memset(&best, 0, sizeof best);
-    count = 0;
 
     for (int i = 0; i < WIN32_SCANNER_MAX; i++)
     {
         char szCandidate[32];
 
         snprintf(szCandidate, sizeof szCandidate, "\\\\.\\Scanner%d", i);
-        win32Consider(szCandidate, &best, &count);
+
+        if (pFn(szCandidate, pCtx) != 0)
+        {
+            return MS_OK;
+        }
     }
 
-    rc = win32Result(&best, count, szPath, pathLen);
-
-    if (rc != MS_ERR_NOT_FOUND)
-    {
-        return rc;
-    }
-
-    minscanLog(MS_LOG_ERROR, "detect: no Minolta scanner found");
-    return MS_ERR_NOT_FOUND;
+    return MS_OK;
 }
 
 static int win32Open(struct Transport *pTransport, const char *szPath)
@@ -553,7 +329,7 @@ static void win32Close(struct Transport *pTransport)
 
 static const struct TransportOps win32Ops = {
     .kind   = TRANSPORT_KIND_SCSI,
-    .detect = win32Detect,
+    .enumerate = win32Enumerate,
     .open   = win32Open,
     .exec   = win32Exec,
     .close  = win32Close,

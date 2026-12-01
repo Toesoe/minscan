@@ -157,6 +157,39 @@ static int carrierToInternal(const MsLoadedCarrier *pIn, struct LoadedCarrier *p
     return MS_OK;
 }
 
+static int resolveDevice(const char *szDevice, char *szOut, size_t outLen, const struct ScannerModel **ppModel,
+                         char *err, size_t errlen)
+{
+    if ((szDevice != nullptr) && (szDevice[0] != '\0'))
+    {
+        snprintf(szOut, outLen, "%s", szDevice);
+
+        if (ppModel != nullptr)
+        {
+            *ppModel = nullptr;
+        }
+
+        return MS_OK;
+    }
+
+    const int rc = scannerModelFind(szOut, outLen, ppModel);
+
+    if (rc == MS_ERR_NOT_FOUND)
+    {
+        setError(err, errlen, "no supported scanner found");
+    }
+    else if (rc == MS_ERR_RANGE)
+    {
+        setError(err, errlen, "multiple scanners found; pass a device");
+    }
+    else if (rc != MS_OK)
+    {
+        setError(err, errlen, "detect: %s", errToString(rc));
+    }
+
+    return rc;
+}
+
 int ms_detect(char *device, size_t deviceLen, char *err, size_t errlen)
 {
     if ((err != nullptr) && (errlen > 0))
@@ -174,7 +207,7 @@ int ms_detect(char *device, size_t deviceLen, char *err, size_t errlen)
 
     minscanLogSetLevel(MS_LOG_NONE);
 
-    const int rc = transportDetect(device, deviceLen);
+    const int rc = scannerModelFind(device, deviceLen, nullptr);
 
     minscanLogSetLevel(oldLevel);
 
@@ -189,6 +222,48 @@ int ms_detect(char *device, size_t deviceLen, char *err, size_t errlen)
     else if (rc != MS_OK)
     {
         setError(err, errlen, "detect: %s", errToString(rc));
+    }
+
+    return rc;
+}
+
+struct MsEnumCtx
+{
+    MsDeviceFn fn;
+    void      *ctx;
+};
+
+static int msEnumVisitor(const char *szPath, const struct ScannerModel *pModel, void *pCtx)
+{
+    struct MsEnumCtx *pEnum = pCtx;
+
+    if (pEnum->fn != nullptr)
+    {
+        pEnum->fn(pEnum->ctx, szPath, (int)pModel->id, scannerModelName(pModel->id));
+    }
+
+    return 0;
+}
+
+int ms_enumerate(MsDeviceFn fn, void *ctx, char *err, size_t errlen)
+{
+    if ((err != nullptr) && (errlen > 0))
+    {
+        err[0] = '\0';
+    }
+
+    const enum LogLevel oldLevel = minscanLogGetLevel();
+
+    minscanLogSetLevel(MS_LOG_NONE);
+
+    struct MsEnumCtx enumCtx = {.fn = fn, .ctx = ctx};
+    const int        rc      = scannerModelEnumerate(msEnumVisitor, &enumCtx);
+
+    minscanLogSetLevel(oldLevel);
+
+    if (rc != MS_OK)
+    {
+        setError(err, errlen, "enumerate: %s", errToString(rc));
     }
 
     return rc;
@@ -210,14 +285,25 @@ int ms_probe(const char *device, int *media, char *err, size_t errlen)
 
     minscanLogSetLevel(MS_LOG_NONE);
 
-    struct Transport transport;
-    int              rc = transportOpen(&transport, device);
+    char                       szResolved[TRANSPORT_PATH_MAX];
+    const struct ScannerModel *pModel = nullptr;
+
+    int rc = resolveDevice(device, szResolved, sizeof szResolved, &pModel, err, errlen);
 
     if (rc != MS_OK)
     {
         minscanLogSetLevel(oldLevel);
-        setError(err, errlen, "open %s: %s", ((device != nullptr) && (device[0] != '\0')) ? device : "auto",
-                 errToString(rc));
+        return rc;
+    }
+
+    struct Transport transport;
+
+    rc = transportOpen(&transport, szResolved);
+
+    if (rc != MS_OK)
+    {
+        minscanLogSetLevel(oldLevel);
+        setError(err, errlen, "open %s: %s", szResolved, errToString(rc));
         return rc;
     }
 
@@ -232,7 +318,10 @@ int ms_probe(const char *device, int *media, char *err, size_t errlen)
 
     if (rc == MS_OK)
     {
-        const struct ScannerModel *pModel = scannerModelDetect(&transport);
+        if (pModel == nullptr)
+        {
+            pModel = scannerModelDetect(&transport);
+        }
 
         if (pModel == nullptr)
         {
@@ -278,16 +367,27 @@ MsSession *ms_open(const char *device, char *err, size_t errlen)
         return nullptr;
     }
 
-    const int rc = transportOpen(&pSession->transport, device);
+    char                       szResolved[TRANSPORT_PATH_MAX];
+    const struct ScannerModel *pModel = nullptr;
+
+    int rc = resolveDevice(device, szResolved, sizeof szResolved, &pModel, err, errlen);
 
     if (rc != MS_OK)
     {
-        setError(err, errlen, "open %s: %s", ((device != nullptr) && (device[0] != '\0')) ? device : "auto",
-                 errToString(rc));
         free(pSession);
         return nullptr;
     }
 
+    rc = transportOpen(&pSession->transport, szResolved);
+
+    if (rc != MS_OK)
+    {
+        setError(err, errlen, "open %s: %s", szResolved, errToString(rc));
+        free(pSession);
+        return nullptr;
+    }
+
+    pSession->pModel = pModel;
     snprintf(pSession->device, sizeof pSession->device, "%s", transportPath(&pSession->transport));
     pSession->transportOpen = true;
     return pSession;

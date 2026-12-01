@@ -22,7 +22,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -86,24 +85,22 @@ static int readSysfsText(const char *szDir, const char *szName, char *szOut, siz
 }
 
 /**
- * @brief find the Minolta scanner through sysfs
+ * @brief list every scanner-class SCSI generic node through sysfs
  *
- * Only SCSI generic nodes that are peripheral type 6 (scanner) and whose vendor is MINOLTA are considered. A model
- * containing "2887" wins over a generic match; two equally good matches are ambiguous and rejected.
+ * The backend does not know which vendor or model is supported; it yields every peripheral type 6 (scanner) node and
+ * lets the model registry match the INQUIRY identity. This keeps adding a scanner out of the transport.
  */
-static int linuxSGDetect(char *szPath, size_t pathLen)
+static int linuxSGEnumerate(TransportEnumFn pFn, void *pCtx)
 {
-    DIR           *pDir = opendir(LINUX_SG_SYSFS);
-    struct dirent *pEnt;
-    char           szBest[TRANSPORT_PATH_MAX] = {0};
-    int            bestScore                  = 0;
-    int            bestCount                  = 0;
+    DIR *pDir = opendir(LINUX_SG_SYSFS);
 
     if (pDir == nullptr)
     {
         minscanLog(MS_LOG_ERROR, "detect: %s: %s", LINUX_SG_SYSFS, strerror(errno));
         return MS_ERR_NOT_FOUND;
     }
+
+    struct dirent *pEnt;
 
     while ((pEnt = readdir(pDir)) != nullptr)
     {
@@ -119,55 +116,35 @@ static int linuxSGDetect(char *szPath, size_t pathLen)
 
         snprintf(szDevDir, sizeof szDevDir, "%s/%s/device", LINUX_SG_SYSFS, pEnt->d_name);
 
-        if ((readSysfsText(szDevDir, "vendor", szVendor, sizeof szVendor) != MS_OK) ||
-            (readSysfsText(szDevDir, "model", szModel, sizeof szModel) != MS_OK) ||
-            (readSysfsText(szDevDir, "type", szType, sizeof szType) != MS_OK))
+        if (readSysfsText(szDevDir, "type", szType, sizeof szType) != MS_OK)
         {
             continue;
         }
 
-        if ((atoi(szType) != LINUX_PDT_SCANNER) || (strcasecmp(szVendor, "MINOLTA") != 0))
+        if (strtol(szType, nullptr, 10) != LINUX_PDT_SCANNER)
         {
             continue;
         }
 
-        const int score = (strstr(szModel, "2887") != nullptr) ? 2 : 1;
+        (void)readSysfsText(szDevDir, "vendor", szVendor, sizeof szVendor);
+        (void)readSysfsText(szDevDir, "model", szModel, sizeof szModel);
 
-        if (score > bestScore)
+        char szPath[TRANSPORT_PATH_MAX];
+
+        if (snprintf(szPath, sizeof szPath, "/dev/%s", pEnt->d_name) >= (int)sizeof szPath)
         {
-            const size_t nameLen = strlen(pEnt->d_name);
-
-            if (nameLen + 5 >= sizeof szBest)
-            {
-                continue;
-            }
-
-            bestScore = score;
-            bestCount = 1;
-            memcpy(szBest, "/dev/", 5);
-            memcpy(szBest + 5, pEnt->d_name, nameLen + 1);
+            continue;
         }
-        else if (score == bestScore)
+
+        minscanLog(MS_LOG_INFO, "detect: candidate %s (%s %s)", szPath, szVendor, szModel);
+
+        if (pFn(szPath, pCtx) != 0)
         {
-            bestCount++;
+            break;
         }
     }
 
     closedir(pDir);
-
-    if (bestScore == 0)
-    {
-        minscanLog(MS_LOG_ERROR, "detect: no Minolta scanner under %s", LINUX_SG_SYSFS);
-        return MS_ERR_NOT_FOUND;
-    }
-    if (bestCount > 1)
-    {
-        minscanLog(MS_LOG_ERROR, "detect: %d matching scanners; pass --device", bestCount);
-        return MS_ERR_RANGE;
-    }
-
-    snprintf(szPath, pathLen, "%s", szBest);
-    minscanLog(MS_LOG_INFO, "detect: %s", szBest);
     return MS_OK;
 }
 
@@ -280,11 +257,11 @@ static void linuxSGTransportClose(struct Transport *pTransport)
 }
 
 static const struct TransportOps linuxSGTransportOps = {
-    .kind   = TRANSPORT_KIND_SCSI,
-    .detect = linuxSGDetect,
-    .open   = linuxSGTransportOpen,
-    .exec   = linuxSGTransportExec,
-    .close  = linuxSGTransportClose,
+    .kind      = TRANSPORT_KIND_SCSI,
+    .enumerate = linuxSGEnumerate,
+    .open      = linuxSGTransportOpen,
+    .exec      = linuxSGTransportExec,
+    .close     = linuxSGTransportClose,
 };
 
 const struct TransportOps *transportGetOps(void)

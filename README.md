@@ -25,13 +25,13 @@ ninja -C build-asan
 
 ## usage
 
-make sure you have the sg module loaded into your kernel first. `--device` is optional: without it minscan looks for the Minolta scanner itself (`/sys/class/scsi_generic` on Linux, the SCSI port driver on Windows). for a regular scan of a 6x9 color negative, IR channel in the 4th layer, using the HA-P1 glass holder:
+make sure you have the sg module loaded into your kernel first. `--device` is optional: without it minscan enumerates scanner-class devices (`/sys/class/scsi_generic` on Linux, the Image device interface on Windows), identifies each by SCSI INQUIRY and keeps the ones the model registry knows. when exactly one supported scanner is attached it is used automatically; with several, pass `--device`. for a regular scan of a 6x9 color negative, IR channel in the 4th layer, using the HA-P1 glass holder:
 
 ```sh
 ./minscan scan -s 6x9 --filmtype colorneg --dpi 3200 --focus auto --rgbi output.tiff
 ```
 
-pass `-d /dev/sg1` (or `-d '\\.\Scanner0'` on Windows) to select a device explicitly.
+pass `-d /dev/sg1` (or `-d '\\.\Scanner0'` on Windows) to select a device explicitly. from Python, `minscan.devices()` returns every detected scanner so an application can offer a choice.
 
 <details>
 <summary><code>minscan help</code></summary>

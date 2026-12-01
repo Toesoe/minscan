@@ -58,18 +58,26 @@ struct TransportResult
 
 struct Transport;
 
+/** @brief visitor for @ref transportEnumerate
+ *
+ * @param szPath candidate device string accepted by @ref transportOpen
+ * @param pCtx caller context
+ * @return 0 to continue, non-zero to stop the walk
+ */
+typedef int (*TransportEnumFn)(const char *szPath, void *pCtx);
+
 /** @brief portable backend vtable */
 struct TransportOps
 {
     enum TransportKind kind; ///< how this backend carries SCSI commands
 
-    /** @brief find a supported device when the caller did not name one
+    /** @brief list every candidate device this backend can see
      *
-     * @param szPath receives a device string accepted by @ref open
-     * @param pathLen size of @p szPath
-     * @return MS_OK, MS_ERR_NOT_FOUND, or another status
+     * @param pFn called once per candidate; the backend makes no model or vendor decision
+     * @param pCtx caller context
+     * @return MS_OK when the walk completed, or an error when the inventory itself is unavailable
      */
-    int (*detect)(char *szPath, size_t pathLen);
+    int (*enumerate)(TransportEnumFn pFn, void *pCtx);
 
     /** @brief open a device and attach backend state to the handle */
     int (*open)(struct Transport *pTransport, const char *szPath);
@@ -96,18 +104,20 @@ struct Transport
 /** @brief return the backend vtable for this platform */
 const struct TransportOps *transportGetOps(void);
 
-/** @brief find a device when the caller did not name one
+/** @brief walk every candidate device this backend can see
  *
- * @param szPath receives the device string
- * @param pathLen size of @p szPath
- * @return int status code
+ * @param pFn called once per candidate; no model or vendor filtering happens here
+ * @param pCtx caller context
+ * @return int status code; MS_ERR_UNSUPPORTED when the backend cannot enumerate
+ *
+ * @note callers that need a supported scanner open each candidate and match it against the model registry
  */
-int transportDetect(char *szPath, size_t pathLen);
+int transportEnumerate(TransportEnumFn pFn, void *pCtx);
 
 /** @brief initialize a transport handle for a device
  *
  * @param pTransport caller-owned handle
- * @param path device string; nullptr or "" triggers @ref transportDetect
+ * @param path explicit device string; nullptr or "" is rejected so autodetect stays model-aware
  * @return int status code
  */
 int transportOpen(struct Transport *pTransport, const char *path);

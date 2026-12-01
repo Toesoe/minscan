@@ -97,27 +97,26 @@ int transportInfo(const struct Transport *pTransport, struct TransportInfo *pInf
     return MS_ERR_NOT_READY;
 }
 
-int transportDetect(char *szPath, size_t pathLen)
+int transportEnumerate(TransportEnumFn pFn, void *pCtx)
 {
-    if ((szPath == nullptr) || (pathLen == 0))
+    if (pFn == nullptr)
     {
         return MS_ERR_RANGE;
     }
 
     const struct TransportOps *ops = transportGetOps();
 
-    if ((ops == nullptr) || (ops->detect == nullptr))
+    if ((ops == nullptr) || (ops->enumerate == nullptr))
     {
         return MS_ERR_UNSUPPORTED;
     }
 
-    szPath[0] = '\0';
-    return ops->detect(szPath, pathLen);
+    return ops->enumerate(pFn, pCtx);
 }
 
 int transportOpen(struct Transport *pTransport, const char *szPath)
 {
-    if (pTransport == nullptr)
+    if ((pTransport == nullptr) || (szPath == nullptr) || (szPath[0] == '\0'))
     {
         return MS_ERR_RANGE;
     }
@@ -129,25 +128,11 @@ int transportOpen(struct Transport *pTransport, const char *szPath)
         return MS_ERR_UNSUPPORTED;
     }
 
-    char        detected[TRANSPORT_PATH_MAX];
-    const char *szUse = szPath;
-
-    if ((szPath == nullptr) || (szPath[0] == '\0'))
-    {
-        const int rc = transportDetect(detected, sizeof detected);
-
-        if (rc != MS_OK)
-        {
-            return rc;
-        }
-        szUse = detected;
-    }
-
     pTransport->pOps = ops;
     pTransport->pCtx = nullptr;
-    snprintf(pTransport->path, sizeof pTransport->path, "%s", szUse);
+    snprintf(pTransport->path, sizeof pTransport->path, "%s", szPath);
 
-    const int rc = ops->open(pTransport, szUse);
+    const int rc = ops->open(pTransport, szPath);
 
     if (rc != MS_OK)
     {

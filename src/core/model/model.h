@@ -182,6 +182,41 @@ const struct ScannerModel *scannerModelDefault(void);
  */
 const struct ScannerModel *scannerModelDetect(const struct Transport *pTransport);
 
+/**
+ * @brief visitor for @ref scannerModelEnumerate
+ *
+ * @param szPath device string accepted by @ref transportOpen
+ * @param pModel matched profile
+ * @param pCtx caller context
+ * @return 0 to continue the walk, non-zero to stop
+ */
+typedef int (*ScannerModelVisitor)(const char *szPath, const struct ScannerModel *pModel, void *pCtx);
+
+/**
+ * @brief walk every attached device and report each one that the registry recognises
+ *
+ * @param pVisitor called once per supported device in inventory order; may be nullptr to only count
+ * @param pCtx caller context
+ * @return int status code; MS_ERR_NOT_FOUND when the backend has no inventory, otherwise MS_OK
+ *
+ * @note this is what makes autodetect model-agnostic: the transport lists candidates, this opens each one, reads its
+ *       INQUIRY identity and matches the registry. multiple supported scanners are all reported.
+ */
+int scannerModelEnumerate(ScannerModelVisitor pVisitor, void *pCtx);
+
+/**
+ * @brief resolve the single attached supported scanner
+ *
+ * @param szPath receives the device string
+ * @param pathLen size of @p szPath
+ * @param ppModel receives the matched profile, or nullptr when the caller only needs the path
+ * @return int status code; MS_ERR_NOT_FOUND for none, MS_ERR_RANGE for more than one
+ *
+ * @note ambiguous inventories are rejected rather than silently picking one; callers that can offer a choice should
+ *       use @ref scannerModelEnumerate
+ */
+int scannerModelFind(char *szPath, size_t pathLen, const struct ScannerModel **ppModel);
+
 /** @brief carrier entry for a family, or nullptr */
 const struct ModelCarrier *scannerModelCarrier(const struct ScannerModel *pModel, enum Carrier family);
 

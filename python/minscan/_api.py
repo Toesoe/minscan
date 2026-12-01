@@ -41,7 +41,9 @@ typedef struct MsRequest {
 } MsRequest;
 
 typedef void (*MsProgressFn)(void *, int, int, int);
+typedef void (*MsDeviceFn)(void *, const char *, int, const char *);
 
+int ms_enumerate(MsDeviceFn, void *, char *, size_t);
 int ms_probe(const char *, int *, char *, size_t);
 int ms_detect(char *, size_t, char *, size_t);
 MsSession *ms_open(const char *, char *, size_t);
@@ -273,23 +275,45 @@ def probe(device: str | os.PathLike[str] | None = None) -> Media | None:
     return Media(value) if value in (int(Media.FORMAT_35MM), int(Media.FORMAT_120)) else None
 
 
-def devices(*, probe_media: bool = False) -> list[tuple[str, Media | None]]:
-    """Return the autodetected scanner, or an empty list when none is attached.
+def _device_paths() -> list[str]:
+    """Return every attached scanner the model registry recognises."""
+    ffi, lib = load()
+    paths: list[str] = []
+    err = ffi.new("char[512]")
 
-    Detection only reads the platform device inventory; it does not open the
-    scanner. Pass ``probe_media=True`` to send a readiness poll and read the
-    loaded carrier, which should not be done while a scan session is open.
+    @ffi.callback("void(void *, const char *, int, const char *)")
+    def _visit(_ctx: object, device: object, _model_id: int, _model_name: object) -> None:
+        paths.append(ffi.string(device).decode())
+
+    rc = int(lib.ms_enumerate(_visit, ffi.NULL, err, len(err)))
+    _raise(ffi, err, rc)
+    return paths
+
+
+def devices(*, probe_media: bool = False) -> list[tuple[str, Media | None]]:
+    """Return every attached supported scanner.
+
+    Detection is model-aware: the transport enumerates candidates and the C
+    library briefly opens each one to read its INQUIRY identity, keeping only
+    supported models. It does not configure or scan. Pass ``probe_media=True``
+    to also send a readiness poll and read the loaded carrier on each device,
+    which should not be done while a scan session is open.
     """
-    path = detect()
-    if path is None:
-        return []
+    paths = _device_paths()
+
     if not probe_media:
-        return [(path, None)]
-    try:
-        media = probe(path)
-    except MinscanError:
-        media = None
-    return [(path, media)]
+        return [(path, None) for path in paths]
+
+    found: list[tuple[str, Media | None]] = []
+
+    for path in paths:
+        try:
+            media: Media | None = probe(path)
+        except MinscanError:
+            media = None
+        found.append((path, media))
+
+    return found
 
 
 class Session:
